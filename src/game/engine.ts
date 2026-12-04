@@ -981,7 +981,10 @@ function simulateCombatPlacement(
   }
 
   if (wallCrushCount > 0 && tile.unitType === 'ram') {
-    const crushBase = wallCrushCount * 110;
+    // Diminishing score per stage — repeatedly farming Rock terrain walls must not stay lucrative
+    const crushPerWall =
+      state.stage <= 1 ? 110 : state.stage === 2 ? 70 : state.stage === 3 ? 40 : 20;
+    const crushBase = wallCrushCount * crushPerWall;
     runningBase += crushBase;
     runningMult = Number((runningMult + 0.4).toFixed(2));
     scoreSteps.push({
@@ -1042,12 +1045,11 @@ function simulateCombatPlacement(
   }
   // Blast Overcharge: adjacent Pulse Tower feeds the charge extra damage
   if (blastOvercharged) {
-    runningBase += 30;
     scoreSteps.push({
       id: nextUid('step'),
       labelEn: 'Blast Overcharge',
       labelZh: '爆破供能',
-      valueText: '+1 DMG · +30',
+      valueText: '+1 DMG',
       runningBase,
       runningMult,
       accentColor: '#22D3EE',
@@ -1207,14 +1209,14 @@ function simulateCombatPlacement(
     });
   }
 
-  if (state.relics.includes('last_stand') && blightBefore >= 18) {
-    runningMult = Number((runningMult * 3).toFixed(2));
+  if (state.relics.includes('last_stand') && blightBefore >= 18 && purgedCount > 0) {
+    runningMult = Number((runningMult * 2).toFixed(2));
     willTriggerRelics.push('last_stand');
     scoreSteps.push({
       id: nextUid('step'),
       labelEn: 'Last Stand',
       labelZh: '背水一战',
-      valueText: '×3',
+      valueText: '×2',
       runningBase,
       runningMult,
       accentColor: '#E11D48',
@@ -1945,8 +1947,8 @@ export function applyMergeUnits(
 }
 
 // Discard one unplaced hand card for +2 gold. Uses this turn's hold budget —
-// you cannot hold AND discard on the same turn. Discarding is not a deployment,
-// so the Blight does not react.
+// you cannot hold AND discard on the same turn. Discarding still wakes the
+// Blight (one tick), so cycling cards is never free.
 export function applyDiscardTile(
   state: RunState,
   handTileUid: string
@@ -1958,6 +1960,10 @@ export function applyDiscardTile(
   const nextHand = state.hand.map((p, i) => (i === idx ? { ...p, placed: true } : p));
   const goldEarned = 2;
   const board = cloneBoard(state.board);
+  const nextCore = { ...state.core };
+
+  // Discarding is a (weak) action: the Blight reacts with one tick.
+  const tickSummary = applyBlightTick(state, board, nextCore, state.terrain);
 
   const turnUpdate = finalizeTurnAdvanceIfEmpty(
     { ...state, holdUsedThisTurn: true },
@@ -1968,10 +1974,31 @@ export function applyDiscardTile(
     state.comboShieldUsedThisStage
   );
 
+  // Fold the discard tick into whatever turn-end summary we have.
+  const mergedSummary: TurnEndSummary | null =
+    tickSummary.infectedCoords.length > 0 ||
+    tickSummary.blockedCoords.length > 0 ||
+    (tickSummary.coreDamage || 0) > 0 ||
+    (tickSummary.convertedCoords?.length || 0) > 0 ||
+    (tickSummary.movedCoords?.length || 0) > 0
+      ? {
+          ...tickSummary,
+          gravityShifted:
+            tickSummary.gravityShifted || turnUpdate.turnEndSummary?.gravityShifted || false,
+          overloadTriggered:
+            turnUpdate.turnEndSummary?.overloadTriggered || tickSummary.overloadTriggered,
+          blightCountAfter:
+            turnUpdate.turnEndSummary?.blightCountAfter ?? tickSummary.blightCountAfter,
+        }
+      : turnUpdate.turnEndSummary;
+
   let phase: RunState['phase'] = state.phase;
   let gameOverReason: RunState['gameOverReason'] = state.gameOverReason;
 
-  if (turnUpdate.turnEndSummary?.overloadTriggered) {
+  if (nextCore.hp <= 0) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'core_breached';
+  } else if (mergedSummary?.overloadTriggered) {
     phase = 'GAME_OVER';
     gameOverReason = 'blight_overload';
   } else if (turnUpdate.turnsRemaining === 0 && state.stageScore < state.targetScore) {
@@ -1979,7 +2006,7 @@ export function applyDiscardTile(
     gameOverReason = 'out_of_turns';
   } else if (
     turnUpdate.turnsRemaining > 0 &&
-    !hasAnyValidMove(board, turnUpdate.hand, state.heldTile, turnUpdate.swapsRemaining, state.core)
+    !hasAnyValidMove(board, turnUpdate.hand, state.heldTile, turnUpdate.swapsRemaining, nextCore)
   ) {
     phase = 'GAME_OVER';
     gameOverReason = 'no_moves';
@@ -1990,6 +2017,7 @@ export function applyDiscardTile(
       ...state,
       phase,
       board,
+      core: nextCore,
       gameOverReason,
       hand: turnUpdate.hand,
       coins: state.coins + goldEarned,
@@ -2000,7 +2028,7 @@ export function applyDiscardTile(
       holdUsedThisTurn: turnUpdate.holdUsedThisTurn,
       swapsRemaining: turnUpdate.swapsRemaining,
     },
-    turnEndSummary: turnUpdate.turnEndSummary,
+    turnEndSummary: mergedSummary,
     goldEarned,
   };
 }

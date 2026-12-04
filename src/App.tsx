@@ -541,7 +541,9 @@ export default function App() {
         res.turnEndSummary &&
         (res.turnEndSummary.infectedCoords.length > 0 ||
           res.turnEndSummary.blockedCoords.length > 0 ||
-          res.turnEndSummary.gravityShifted)
+          res.turnEndSummary.gravityShifted ||
+          (res.turnEndSummary.coreDamage ?? 0) > 0 ||
+          (res.turnEndSummary.convertedCoords?.length ?? 0) > 0)
       ) {
         canvasRef.current?.playSpreadSequence(
           prev.board,

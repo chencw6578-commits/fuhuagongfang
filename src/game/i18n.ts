@@ -192,8 +192,8 @@ export const RELIC_COPY: Record<RelicId, ItemCopy> = {
   last_stand: {
     nameEn: 'Last Stand',
     nameZh: '背水一战',
-    descEn: 'When Blight reaches ≥ 18 cells (Danger Zone), all purge scores multiply by ×3.',
-    descZh: '当棋盘腐化数 ≥ 18 格（危机警戒线）时，所有净化得分直接 ×3！',
+    descEn: 'When Blight reaches ≥ 18 cells (Danger Zone), purging deployments multiply their score by ×2.',
+    descZh: '当棋盘腐化数 ≥ 18 格（危机警戒线）时，有击杀的部署行动净化得分直接 ×2！',
     rarity: 'epic',
   },
   combo_shield: {
