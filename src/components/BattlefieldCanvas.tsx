@@ -2996,7 +2996,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
     return (
       <div
         ref={containerRef}
-        className="relative w-[min(94vw,calc(100dvh-272px),448px)] lg:w-[min(460px,calc(100dvh-208px))] min-w-[272px] aspect-square select-none touch-none rounded-2xl shadow-[0_18px_42px_rgba(0,0,0,0.62)]"
+        className="relative w-[min(94vw,calc(100dvh-304px),448px)] lg:w-[min(460px,calc(100dvh-208px))] min-w-[272px] aspect-square select-none touch-none rounded-2xl shadow-[0_18px_42px_rgba(0,0,0,0.62)]"
       >
         <canvas
           ref={canvasRef}

@@ -1319,7 +1319,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-dvh bg-arena-stage text-slate-100 flex flex-col">
+    <div className="h-dvh overflow-y-auto overflow-x-hidden bg-arena-stage text-slate-100 flex flex-col">
       {/* Compact Tactical Command Top Bar */}
       <header className="border-b border-slate-800 bg-[#0E131D]/90 backdrop-blur-md px-3 sm:px-6 py-2 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">

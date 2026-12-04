@@ -13,8 +13,17 @@
     font-family: var(--font-sans);
     background-color: #0b0f16;
     color: #e2e8f0;
+    height: 100%;
     overscroll-behavior: none;
-    touch-action: manipulation;
+    /* Explicit panning permission: some mobile WebViews treat bare
+       'manipulation' as scroll-hostile on fixed-size game layouts. */
+    touch-action: pan-x pan-y pinch-zoom;
+  }
+
+  /* The app root is an explicit scroll container: some mobile WebViews
+     refuse to scroll the document body, so the app must own its scrolling. */
+  #root {
+    height: 100%;
   }
 }
 
