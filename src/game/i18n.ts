@@ -262,6 +262,13 @@ export const CONSUMABLE_COPY: Record<ConsumableId, ItemCopy> = {
     descZh: '重抽剩余手牌单位，且全部必定附带高阶特殊附魔。',
     rarity: 'common',
   },
+  core_repair: {
+    nameEn: 'Core Repair Kit',
+    nameZh: '核心维修包',
+    descEn: 'Restore 4 HP to the Core Beacon immediately. A lifeline when the line is breaking.',
+    descZh: '立即为核心信标恢复 4 点生命。防线告急时的救命稻草。',
+    rarity: 'rare',
+  },
 };
 
 export const BLOCK_MOD_COPY: Record<BlockModId, ItemCopy> = {

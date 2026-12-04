@@ -34,6 +34,8 @@ export interface Cell {
   maxShield?: number;
   direction?: Direction;
   enchant?: TileEnchantment;
+  // Elite rank from merging two same-type units (max 3): +1 maxShield per rank
+  rank?: number;
   // Enemy Blight fields
   blightKind?: BlightKind;
   hp?: number;
@@ -68,7 +70,7 @@ export type RelicId =
   | 'cobalt_prism'
   | 'solar_echo';
 
-export type ConsumableId = 'extra_swap' | 'single_bomb' | 'reroll_hand';
+export type ConsumableId = 'extra_swap' | 'single_bomb' | 'reroll_hand' | 'core_repair';
 
 export type BlockModId =
   | 'mod_flank_power'

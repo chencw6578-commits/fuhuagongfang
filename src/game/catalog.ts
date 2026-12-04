@@ -97,6 +97,7 @@ export const ALL_CONSUMABLE_IDS: ConsumableId[] = [
   'extra_swap',
   'single_bomb',
   'reroll_hand',
+  'core_repair',
 ];
 
 export const ALL_BLOCK_MOD_IDS: BlockModId[] = [

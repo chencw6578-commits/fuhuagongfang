@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeftRight, Ban, Check, Inbox, Lock, Repeat, RotateCw } from 'lucide-react';
+import { ArrowLeftRight, Ban, Check, Inbox, Lock, Repeat, RotateCw, X } from 'lucide-react';
 import { countEmptyCells } from '../game/engine';
 import { ENCHANT_COPY, t, UNIT_COPY } from '../game/i18n';
 import { Board, HandTile, Language, TileEnchantment, UnitType } from '../game/types';
@@ -12,6 +12,7 @@ interface HandTrayProps {
   holdHovered: boolean;
   holdSlotRef: React.RefObject<HTMLButtonElement | null>;
   board: Board;
+  core: { r: number; c: number };
   draggingUid: string | null;
   selectedUid: string | null;
   bombTargeting: boolean;
@@ -21,6 +22,7 @@ interface HandTrayProps {
   language: Language;
   onTilePointerDown: (e: React.PointerEvent<HTMLButtonElement>, tile: HandTile) => void;
   onRotateTile: (tileUid: string) => void;
+  onDiscardTile: (tileUid: string) => void;
   onHoldSlotClick: () => void;
   onToggleSwapMode: () => void;
 }
@@ -47,6 +49,7 @@ export const HandTray: React.FC<HandTrayProps> = ({
   holdHovered,
   holdSlotRef,
   board,
+  core,
   draggingUid,
   selectedUid,
   bombTargeting,
@@ -56,10 +59,11 @@ export const HandTray: React.FC<HandTrayProps> = ({
   language,
   onTilePointerDown,
   onRotateTile,
+  onDiscardTile,
   onHoldSlotClick,
   onToggleSwapMode,
 }) => {
-  const hasEmptyCell = countEmptyCells(board) > 0;
+  const hasEmptyCell = countEmptyCells(board, core) > 0;
   const hasSelectedHandTile = Boolean(
     selectedUid && hand.some((p) => p.uid === selectedUid && !p.placed)
   );
@@ -312,6 +316,23 @@ export const HandTray: React.FC<HandTrayProps> = ({
                     className="absolute top-1 right-1 w-6 h-6 rounded bg-amber-400 hover:bg-amber-300 border border-slate-900 text-slate-950 flex items-center justify-center shadow cursor-pointer z-10"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {/* Discard trigger: sell the card for +2 gold (uses hold budget) */}
+                {!holdUsedThisTurn && hasEmptyCell && !isDragging && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDiscardTile(tile.uid);
+                    }}
+                    aria-label={t(language, 'Discard for 2 gold', '弃牌换 2 金币')}
+                    title={t(language, 'Discard +2g (uses Hold budget)', '弃牌 +2g（占用暂存额度）')}
+                    className="absolute bottom-1 right-1 px-1 h-5 rounded bg-slate-800 hover:bg-emerald-600 border border-slate-600 text-slate-300 hover:text-white text-[9px] font-bold flex items-center gap-0.5 shadow cursor-pointer z-10"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                    2g
                   </button>
                 )}
 

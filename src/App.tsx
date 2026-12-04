@@ -39,6 +39,8 @@ import { ALL_UNIT_TYPES } from './game/catalog';
 import {
   advanceToNextStage,
   applyHoldAction,
+  applyMergeUnits,
+  applyDiscardTile,
   applyPlaceTile,
   applyReviveBlast,
   applySingleBomb,
@@ -525,6 +527,38 @@ export default function App() {
     [triggerTurnEndCue]
   );
 
+  const handleDiscardTile = useCallback(
+    (handTileUid: string) => {
+      const prev = runStateRef.current;
+      const res = applyDiscardTile(prev, handTileUid);
+      if (!res) {
+        AudioManager.playInvalid();
+        return;
+      }
+      AudioManager.playHold();
+      setRun(res.nextState);
+      if (
+        res.turnEndSummary &&
+        (res.turnEndSummary.infectedCoords.length > 0 ||
+          res.turnEndSummary.blockedCoords.length > 0 ||
+          res.turnEndSummary.gravityShifted)
+      ) {
+        canvasRef.current?.playSpreadSequence(
+          prev.board,
+          res.nextState.board,
+          res.turnEndSummary
+        );
+      }
+      triggerTurnEndCue(res.turnEndSummary);
+      if (res.nextState.phase === 'GAME_OVER') {
+        window.setTimeout(() => AudioManager.playGameOver(), 260);
+      }
+      setSelectedTileUid(null);
+      setHoverCoord(null);
+    },
+    [triggerTurnEndCue]
+  );
+
   const handleHoldSlotClick = useCallback(() => {
     if (run.phase !== 'PLAYING' || bombTargeting) return;
     setSwapMode(false);
@@ -923,6 +957,31 @@ export default function App() {
         return;
       }
 
+      // Same-type adjacent units merge into an elite (frees a cell, +1 rank)
+      const srcCell = run.board[swapSource.r]?.[swapSource.c];
+      const dstCell = run.board[r]?.[c];
+      if (
+        srcCell?.faction === 'unit' &&
+        dstCell?.faction === 'unit' &&
+        srcCell.unitType &&
+        srcCell.unitType === dstCell.unitType
+      ) {
+        const mergeRes = applyMergeUnits(run, swapSource, { r, c });
+        if (mergeRes) {
+          setRun(mergeRes.nextState);
+          AudioManager.playHold();
+          if (mergeRes.nextState.phase === 'GAME_OVER') {
+            window.setTimeout(() => AudioManager.playGameOver(), 260);
+          }
+        } else {
+          AudioManager.playInvalid();
+        }
+        setSwapSource(null);
+        setSwapMode(false);
+        setHoverCoord(null);
+        return;
+      }
+
       if (canSwapCells(run.board, swapSource, { r, c }, run.core)) {
         const result = applySwapCells(run, swapSource, { r, c });
         if (result) {
@@ -1007,6 +1066,25 @@ export default function App() {
           gameOverReason: null,
         };
       });
+      return;
+    }
+
+    if (id === 'core_repair') {
+      AudioManager.playPickup();
+      setRun((prev) => {
+        const nextConsumables = [...prev.consumables];
+        nextConsumables.splice(index, 1);
+        return {
+          ...prev,
+          core: {
+            ...prev.core,
+            hp: Math.min(prev.core.maxHp, prev.core.hp + 4),
+          },
+          consumables: nextConsumables,
+          gameOverReason: null,
+        };
+      });
+      return;
     }
   };
 
@@ -2086,6 +2164,7 @@ export default function App() {
             holdHovered={holdHovered}
             holdSlotRef={holdSlotRef}
             board={run.board}
+            core={run.core}
             draggingUid={dragSession?.moved ? dragSession.tile.uid : null}
             selectedUid={selectedTileUid}
             bombTargeting={bombTargeting}
@@ -2095,6 +2174,7 @@ export default function App() {
             language={lang}
             onTilePointerDown={handleTilePointerDown}
             onRotateTile={handleRotateTile}
+            onDiscardTile={handleDiscardTile}
             onHoldSlotClick={handleHoldSlotClick}
             onToggleSwapMode={handleToggleSwapMode}
           />
@@ -2102,8 +2182,8 @@ export default function App() {
           <div className="hidden sm:inline-block text-xs text-slate-400 text-center">
             {t(
               lang,
-              'Drag units to purge Blight · Press R (or swipe board) to aim Ram · S to Swap · H to Hold.',
-              '拖动兵种净化暗紫腐化 · 按 R（或在棋盘滑动）调重锤朝向 · S 换位 · H 暂存。'
+              'Drag units to purge Blight · R (or swipe board) aims Ram · S Swap · tap a same-type unit to Merge into an Elite · X button discards a card for 2g.',
+              '拖动兵种净化腐化 · 按 R（或滑动棋盘）调重锤朝向 · S 换位 · 点击相邻同型单位合成精锐 · 手牌 X 按钮弃牌换 2 金币。'
             )}
           </div>
         </section>

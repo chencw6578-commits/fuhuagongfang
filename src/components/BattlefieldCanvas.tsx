@@ -2296,6 +2296,21 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
                 0,
                 timeSec
               );
+              // Elite rank pips from merging same-type units
+              if (cell.rank && cell.rank > 1) {
+                const pips = cell.rank - 1;
+                for (let pi = 0; pi < pips; pi += 1) {
+                  const px = cx + (pi - (pips - 1) / 2) * geom.cellSize * 0.16;
+                  const py = cy - geom.cellSize * 0.34;
+                  ctx.beginPath();
+                  ctx.arc(px, py, geom.cellSize * 0.05, 0, Math.PI * 2);
+                  ctx.fillStyle = '#FACC15';
+                  ctx.fill();
+                  ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+                  ctx.lineWidth = 1;
+                  ctx.stroke();
+                }
+              }
             } else {
               drawBlightSilhouette(
                 ctx,

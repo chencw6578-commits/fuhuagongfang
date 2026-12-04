@@ -628,6 +628,7 @@ function simulateCombatPlacement(
   const targetCoords: Coord[] = [];
   const pushArrowCoords: Coord[] = [];
   let wallCrushCount = 0;
+  let blastOvercharged = false;
 
   const markTarget = (pt: Coord) => {
     const k = `${pt.r},${pt.c}`;
@@ -643,6 +644,7 @@ function simulateCombatPlacement(
   }
 
   // 1. Unit combat effect
+  let flankBeamCount = 0;
   if (tile.unitType === 'flank') {
     for (const d of ALL_8_DIRS) {
       const trapped: Coord[] = [];
@@ -659,6 +661,7 @@ function simulateCombatPlacement(
         }
         // Found friendly anchor
         if (trapped.length > 0) {
+          flankBeamCount += 1;
           for (const pt of trapped) {
             markTarget(pt);
             addDamage(damageMap, pt.r, pt.c, stats.dmg + bonusDmg);
@@ -668,6 +671,7 @@ function simulateCombatPlacement(
       }
       // Wall Anchor relic allows pincering directly against the board edge!
       if (hasWallAnchor && !inBounds(nr, nc) && trapped.length > 0) {
+        flankBeamCount += 1;
         for (const pt of trapped) {
           markTarget(pt);
           addDamage(damageMap, pt.r, pt.c, stats.dmg + bonusDmg);
@@ -769,6 +773,26 @@ function simulateCombatPlacement(
         const cell = simBoard[nr][nc];
         if (cell?.faction === 'blight') {
           addDamage(damageMap, nr, nc, stats.dmg + bonusDmg);
+        }
+      }
+    }
+    // SYNERGY — Blast Overcharge: a Pulse Tower adjacent to the blast feeds it +1 DMG
+    let pulseAdjacent = false;
+    for (const d of ORTHO_DIRS) {
+      const nr = r + d.dr;
+      const nc = c + d.dc;
+      const nb = inBounds(nr, nc) ? simBoard[nr][nc] : null;
+      if (nb?.faction === 'unit' && nb.unitType === 'pulse') pulseAdjacent = true;
+    }
+    if (pulseAdjacent) {
+      blastOvercharged = true;
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          const nr = r + dr;
+          const nc = c + dc;
+          if (inBounds(nr, nc) && simBoard[nr][nc]?.faction === 'blight') {
+            addDamage(damageMap, nr, nc, 1);
+          }
         }
       }
     }
@@ -974,6 +998,60 @@ function simulateCombatPlacement(
   let goldEarned = terrainGoldCount * 2 + hivesDestroyed;
   if (hivesDestroyed > 0 && state.relics.includes('midas_touch') === false) {
     // Hives always drop +1g
+  }
+
+  // ---- UNIT SYNERGIES (formation bonuses that reward mixed setups) ----
+  // Chain Pincer: a Flank Sentinel pincering through 2+ lanes scores per extra lane
+  if (tile.unitType === 'flank' && flankBeamCount >= 2) {
+    const chainBonus = (flankBeamCount - 1) * 40;
+    runningBase += chainBonus;
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: `Chain Pincer ×${flankBeamCount}`,
+      labelZh: `链式夹击 ×${flankBeamCount}`,
+      valueText: `+${chainBonus}`,
+      runningBase,
+      runningMult,
+      accentColor: '#34D399',
+    });
+  }
+  // Ram Escort: crushing a wall next to covering friendly units pays engineering support
+  if (tile.unitType === 'ram' && wallCrushCount > 0) {
+    let escorts = 0;
+    for (let dr = -2; dr <= 2; dr += 1) {
+      for (let dc = -2; dc <= 2; dc += 1) {
+        if (dr === 0 && dc === 0) continue;
+        const nr = r + dr;
+        const nc = c + dc;
+        if (inBounds(nr, nc) && simBoard[nr][nc]?.faction === 'unit') escorts += 1;
+      }
+    }
+    if (escorts > 0) {
+      goldEarned += 1;
+      runningBase += 60;
+      scoreSteps.push({
+        id: nextUid('step'),
+        labelEn: `Ram Escort ×${escorts}`,
+        labelZh: `工程护航 ×${escorts}`,
+        valueText: '+60 · +1g',
+        runningBase,
+        runningMult,
+        accentColor: '#F59E0B',
+      });
+    }
+  }
+  // Blast Overcharge: adjacent Pulse Tower feeds the charge extra damage
+  if (blastOvercharged) {
+    runningBase += 30;
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Blast Overcharge',
+      labelZh: '爆破供能',
+      valueText: '+1 DMG · +30',
+      runningBase,
+      runningMult,
+      accentColor: '#22D3EE',
+    });
   }
 
   const willTriggerEnchants: TileEnchantment[] = [];
@@ -1806,6 +1884,124 @@ export function applySwapCells(
       swapsRemaining: nextSwaps,
       gameOverReason,
     },
+  };
+}
+
+// Merge two adjacent same-type units into an elite: +1 rank (max 3), +1 maxShield
+// per rank, shields fully restored, the second unit's cell is freed. Counts as
+// the turn's swap action. This is the valve against board clutter.
+export function applyMergeUnits(
+  state: RunState,
+  a: Coord,
+  b: Coord
+): { nextState: RunState; mergedAt: Coord; removedAt: Coord; points: number } | null {
+  if (state.phase !== 'PLAYING' || state.swapsRemaining <= 0) return null;
+  if (!canSwapCells(state.board, a, b, state.core)) return null;
+  const cellA = state.board[a.r][a.c];
+  const cellB = state.board[b.r][b.c];
+  if (!cellA || !cellB) return null;
+  if (cellA.faction !== 'unit' || cellB.faction !== 'unit') return null;
+  if (!cellA.unitType || cellA.unitType !== cellB.unitType) return null;
+
+  const board = cloneBoard(state.board);
+  const keep = board[a.r][a.c]!;
+  const other = board[b.r][b.c]!;
+  const rank = Math.min(3, Math.max(keep.rank || 1, other.rank || 1) + 1);
+  const spec = UNIT_SPECS[keep.unitType!];
+  const bastionBonus =
+    state.relics.includes('bastion_plate') && spec.baseShield > 0 ? 1 : 0;
+  const maxShield = spec.baseShield + bastionBonus + (rank - 1);
+  board[a.r][a.c] = {
+    ...keep,
+    rank,
+    maxShield,
+    shieldHp: maxShield,
+  };
+  board[b.r][b.c] = null;
+
+  const points = 30;
+  const nextSwaps = state.swapsRemaining - 1;
+  let phase: RunState['phase'] = state.phase;
+  let gameOverReason: RunState['gameOverReason'] = null;
+  if (!hasAnyValidMove(board, state.hand, state.heldTile, nextSwaps, state.core)) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'no_moves';
+  }
+
+  return {
+    nextState: {
+      ...state,
+      phase,
+      board,
+      swapsRemaining: nextSwaps,
+      stageScore: state.stageScore + points,
+      totalScore: state.totalScore + points,
+      gameOverReason,
+    },
+    mergedAt: a,
+    removedAt: b,
+    points,
+  };
+}
+
+// Discard one unplaced hand card for +2 gold. Uses this turn's hold budget —
+// you cannot hold AND discard on the same turn. Discarding is not a deployment,
+// so the Blight does not react.
+export function applyDiscardTile(
+  state: RunState,
+  handTileUid: string
+): { nextState: RunState; turnEndSummary: TurnEndSummary | null; goldEarned: number } | null {
+  if (state.phase !== 'PLAYING' || state.holdUsedThisTurn) return null;
+  const idx = state.hand.findIndex((p) => p.uid === handTileUid && !p.placed);
+  if (idx === -1) return null;
+
+  const nextHand = state.hand.map((p, i) => (i === idx ? { ...p, placed: true } : p));
+  const goldEarned = 2;
+  const board = cloneBoard(state.board);
+
+  const turnUpdate = finalizeTurnAdvanceIfEmpty(
+    { ...state, holdUsedThisTurn: true },
+    board,
+    nextHand,
+    state.combo,
+    state.purgedThisTurn,
+    state.comboShieldUsedThisStage
+  );
+
+  let phase: RunState['phase'] = state.phase;
+  let gameOverReason: RunState['gameOverReason'] = state.gameOverReason;
+
+  if (turnUpdate.turnEndSummary?.overloadTriggered) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'blight_overload';
+  } else if (turnUpdate.turnsRemaining === 0 && state.stageScore < state.targetScore) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'out_of_turns';
+  } else if (
+    turnUpdate.turnsRemaining > 0 &&
+    !hasAnyValidMove(board, turnUpdate.hand, state.heldTile, turnUpdate.swapsRemaining, state.core)
+  ) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'no_moves';
+  }
+
+  return {
+    nextState: {
+      ...state,
+      phase,
+      board,
+      gameOverReason,
+      hand: turnUpdate.hand,
+      coins: state.coins + goldEarned,
+      turnsRemaining: turnUpdate.turnsRemaining,
+      combo: turnUpdate.combo,
+      purgedThisTurn: turnUpdate.purgedThisTurn,
+      comboShieldUsedThisStage: turnUpdate.comboShieldUsedThisStage,
+      holdUsedThisTurn: turnUpdate.holdUsedThisTurn,
+      swapsRemaining: turnUpdate.swapsRemaining,
+    },
+    turnEndSummary: turnUpdate.turnEndSummary,
+    goldEarned,
   };
 }
 

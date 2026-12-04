@@ -266,8 +266,8 @@ export const UnitGuideModal: React.FC<UnitGuideModalProps> = ({
             <p className="leading-relaxed text-purple-200/90">
               {t(
                 language,
-                'Blight reacts after EVERY card you deploy, creeping toward the Core Beacon. Units whose shields break are devoured and sprout as Blight. If the Core hits 0 HP — or 30+ cells are corrupted — you lose! Rock obstacles block movement; Repair Pads heal units each turn; Barrier tiles cannot be infected.',
-                '每部署一张牌，腐化立即向核心信标推进一次；被击穿护盾的友军会被吞噬并化为腐化。核心归零或腐化占满 30 格即刻败北！岩石障碍阻挡移动与蔓延；维修台每回合为驻守单位恢复护盾；屏障格免疫感染。'
+                'Blight reacts after EVERY card you deploy, creeping toward the Core Beacon. Units whose shields break are devoured and sprout as Blight. If the Core hits 0 HP — or 30+ cells are corrupted — you lose! Rock obstacles block movement; Repair Pads heal units each turn; Barrier tiles cannot be infected. Tap a same-type adjacent unit to MERGE into an Elite (+shield, frees a cell); discard a hand card (X) for +2 gold; formation bonuses: Chain Pincer, Ram Escort, Blast Overcharge.',
+                '每部署一张牌，腐化立即向核心信标推进一次；被击穿护盾的友军会被吞噬并化为腐化。核心归零或腐化占满 30 格即刻败北！岩石障碍阻挡移动与蔓延；维修台每回合为驻守单位恢复护盾；屏障格免疫感染。点击相邻同型单位可【合并】为精锐（护盾+1、腾出格子）；手牌点 X 可弃牌换 2 金币；阵型协同奖励：链式夹击、工程护航、爆破供能。'
               )}
             </p>
           </div>
