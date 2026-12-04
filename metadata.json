@@ -1,0 +1,6 @@
+{
+  "name": "Block Rogue",
+  "description": "A flat-geometric 8x8 block puzzle roguelike with elemental block synergies, passive relics, and tactical consumables.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

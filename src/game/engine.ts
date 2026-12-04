@@ -1,0 +1,1923 @@
+import {
+  ALL_BLOCK_MOD_IDS,
+  ALL_BOSS_IDS,
+  ALL_CONSUMABLE_IDS,
+  ALL_RELIC_IDS,
+  ALL_UNIT_TYPES,
+  RARE_RELIC_IDS,
+  UNIT_SPECS,
+} from './catalog';
+import { BLOCK_MOD_COPY, CONSUMABLE_COPY, RELIC_COPY, UNIT_COPY } from './i18n';
+import {
+  BlightKind,
+  BlockColor,
+  BlockModId,
+  Board,
+  BossId,
+  BossState,
+  Cell,
+  ClearFeedback,
+  ClearPreviewEvaluation,
+  ConsumableId,
+  Coord,
+  Direction,
+  HandTile,
+  RelicId,
+  RunState,
+  ScoreStep,
+  ShopCard,
+  TerrainGrid,
+  TileEnchantment,
+  TurnEndSummary,
+  UnitType,
+} from './types';
+
+export const GRID_SIZE = 7;
+export const BLIGHT_OVERLOAD_LIMIT = 30;
+export const DEFAULT_MAX_TURNS = 8;
+export const MAX_RELICS = 5;
+export const MAX_CONSUMABLES = 2;
+
+const DIRECTIONS: Direction[] = ['up', 'right', 'down', 'left'];
+
+const DIR_DELTAS: Record<Direction, { dr: number; dc: number }> = {
+  up: { dr: -1, dc: 0 },
+  right: { dr: 0, dc: 1 },
+  down: { dr: 1, dc: 0 },
+  left: { dr: 0, dc: -1 },
+};
+
+const ORTHO_DIRS = [
+  { dr: -1, dc: 0 },
+  { dr: 1, dc: 0 },
+  { dr: 0, dc: -1 },
+  { dr: 0, dc: 1 },
+];
+
+const ALL_8_DIRS = [
+  { dr: -1, dc: 0 },
+  { dr: 1, dc: 0 },
+  { dr: 0, dc: -1 },
+  { dr: 0, dc: 1 },
+  { dr: -1, dc: -1 },
+  { dr: -1, dc: 1 },
+  { dr: 1, dc: -1 },
+  { dr: 1, dc: 1 },
+];
+
+let idSeq = 1;
+export function nextUid(prefix = 'id'): string {
+  idSeq += 1;
+  return `${prefix}_${Date.now().toString(36)}_${idSeq}`;
+}
+
+export function createEmptyBoard(): Board {
+  return Array.from({ length: GRID_SIZE }, () =>
+    Array.from({ length: GRID_SIZE }, () => null)
+  );
+}
+
+export function createEmptyTerrain(): TerrainGrid {
+  return Array.from({ length: GRID_SIZE }, () =>
+    Array.from({ length: GRID_SIZE }, () => null)
+  );
+}
+
+export function cloneBoard(board: Board): Board {
+  return board.map((row) => row.map((cell) => (cell ? { ...cell } : null)));
+}
+
+export function cloneTerrain(terrain: TerrainGrid): TerrainGrid {
+  return terrain.map((row) => [...row]);
+}
+
+export function createInitialUnitLevels(): Record<UnitType, number> {
+  return {
+    flank: 1,
+    pulse: 1,
+    ram: 1,
+    blast: 1,
+  };
+}
+
+export function createInitialBlockMods(): Record<BlockModId, number> {
+  return {
+    mod_flank_power: 0,
+    mod_pulse_power: 0,
+    mod_blast_power: 0,
+    mod_ram_power: 0,
+    mod_interest: 0,
+    mod_enchant_craft: 0,
+  };
+}
+
+export function rotateDirection(dir: Direction): Direction {
+  const idx = DIRECTIONS.indexOf(dir);
+  return DIRECTIONS[(idx + 1) % DIRECTIONS.length];
+}
+
+export function getUnitStats(
+  unitType: UnitType,
+  level = 1
+): {
+  baseScorePerKill: number;
+  multAdd: number;
+  dmg: number;
+  crushDmg: number;
+  range: number;
+} {
+  const spec = UNIT_SPECS[unitType];
+  const extra = Math.max(0, level - 1);
+  const baseScorePerKill = spec.baseScorePerKill + extra * spec.basePerLevel;
+  const multAdd = Number((spec.multAdd + extra * spec.multPerLevel).toFixed(2));
+
+  if (unitType === 'flank') {
+    return { baseScorePerKill, multAdd, dmg: level >= 4 ? 3 : 2, crushDmg: 0, range: 6 };
+  }
+  if (unitType === 'pulse') {
+    return {
+      baseScorePerKill,
+      multAdd,
+      dmg: level >= 4 ? 2 : 1,
+      crushDmg: 0,
+      range: level >= 2 ? 2 : 1,
+    };
+  }
+  if (unitType === 'ram') {
+    return {
+      baseScorePerKill,
+      multAdd,
+      dmg: level >= 4 ? 2 : 1,
+      crushDmg: level >= 4 ? 3 : 2,
+      range: 3,
+    };
+  }
+  // blast
+  return {
+    baseScorePerKill,
+    multAdd,
+    dmg: level >= 3 ? 3 : 2,
+    crushDmg: 0,
+    range: 1,
+  };
+}
+
+export function isBossStage(stage: number): boolean {
+  return stage > 0 && stage % 3 === 0;
+}
+
+export function pickBossForStage(stage: number, previousBossId?: BossId): BossState | null {
+  if (!isBossStage(stage)) return null;
+  const pool = previousBossId
+    ? ALL_BOSS_IDS.filter((id) => id !== previousBossId)
+    : ALL_BOSS_IDS;
+  return { id: randomFrom(pool) };
+}
+
+export function getTargetScore(stage: number): number {
+  if (stage === 1) return 1100;
+  if (stage === 2) return 2600;
+  if (stage === 3) return 6200;
+  if (stage === 4) return 12500;
+  const base = 1100 * Math.pow(2.1, stage - 1);
+  return Math.floor(isBossStage(stage) ? base * 1.15 : base);
+}
+
+function randomFrom<T>(arr: T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function shuffle<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function inBounds(r: number, c: number): boolean {
+  return r >= 0 && r < GRID_SIZE && c >= 0 && c < GRID_SIZE;
+}
+
+function pickWeightedEnchantment(): TileEnchantment {
+  const roll = Math.random();
+  if (roll < 0.28) return 'gilded';
+  if (roll < 0.56) return 'bomb';
+  if (roll < 0.8) return 'glass';
+  return 'prism';
+}
+
+function makeBlightCell(kind: BlightKind, hpOverride?: number): Cell {
+  const hp = hpOverride ?? (kind === 'hive' ? 2 : kind === 'thorn' ? 2 : 1);
+  return {
+    id: nextUid(kind),
+    faction: 'blight',
+    color: 'red',
+    blightKind: kind,
+    hp,
+    maxHp: hp,
+  };
+}
+
+function makeUnitCell(
+  unitType: UnitType,
+  direction: Direction,
+  hasBastionPlate: boolean,
+  enchant?: TileEnchantment
+): Cell {
+  const spec = UNIT_SPECS[unitType];
+  const shield = spec.baseShield + (hasBastionPlate && spec.baseShield > 0 ? 1 : 0);
+  return {
+    id: nextUid(unitType),
+    faction: 'unit',
+    color: spec.color,
+    unitType,
+    shieldHp: shield,
+    maxShield: shield,
+    direction,
+    ...(enchant ? { enchant } : {}),
+  };
+}
+
+export function countEmptyCells(board: Board): number {
+  let count = 0;
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (board[r][c] === null) count += 1;
+    }
+  }
+  return count;
+}
+
+export function countBlightCells(board: Board): number {
+  let count = 0;
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (board[r][c]?.faction === 'blight') count += 1;
+    }
+  }
+  return count;
+}
+
+export function countFriendlyUnits(board: Board): number {
+  let count = 0;
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (board[r][c]?.faction === 'unit') count += 1;
+    }
+  }
+  return count;
+}
+
+function spawnBlightWave(
+  board: Board,
+  sporeCount: number,
+  hiveCount: number,
+  thornCount: number,
+  hiveHp = 2
+): void {
+  const empty: Coord[] = [];
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (board[r][c] === null) empty.push({ r, c });
+    }
+  }
+  const pool = shuffle(empty);
+  let idx = 0;
+
+  // Prefer placing Hives slightly inward when possible
+  const innerPool = shuffle(
+    empty.filter((pt) => pt.r >= 1 && pt.r <= GRID_SIZE - 2 && pt.c >= 1 && pt.c <= GRID_SIZE - 2)
+  );
+  let hivesPlaced = 0;
+  for (const pt of innerPool) {
+    if (hivesPlaced >= hiveCount) break;
+    if (board[pt.r][pt.c] === null) {
+      board[pt.r][pt.c] = makeBlightCell('hive', hiveHp);
+      hivesPlaced += 1;
+    }
+  }
+  while (hivesPlaced < hiveCount && idx < pool.length) {
+    const pt = pool[idx++];
+    if (board[pt.r][pt.c] === null) {
+      board[pt.r][pt.c] = makeBlightCell('hive', hiveHp);
+      hivesPlaced += 1;
+    }
+  }
+
+  let thornsPlaced = 0;
+  while (thornsPlaced < thornCount && idx < pool.length) {
+    const pt = pool[idx++];
+    if (board[pt.r][pt.c] === null) {
+      board[pt.r][pt.c] = makeBlightCell('thorn', 2);
+      thornsPlaced += 1;
+    }
+  }
+
+  let sporesPlaced = 0;
+  while (sporesPlaced < sporeCount && idx < pool.length) {
+    const pt = pool[idx++];
+    if (board[pt.r][pt.c] === null) {
+      board[pt.r][pt.c] = makeBlightCell('spore', 1);
+      sporesPlaced += 1;
+    }
+  }
+}
+
+export function populateStageBoard(
+  existingBoard: Board | null,
+  stage: number,
+  boss: BossState | null,
+  hasBastionPlate: boolean
+): { board: Board; terrain: TerrainGrid } {
+  const board = existingBoard ? cloneBoard(existingBoard) : createEmptyBoard();
+  const terrain = createEmptyTerrain();
+
+  if (stage === 1 && !existingBoard) {
+    // Seed 2 starter friendly anchors so Flank Sentinels have immediate Turn 1 playability
+    board[2][1] = makeUnitCell('pulse', 'right', hasBastionPlate);
+    board[4][5] = makeUnitCell('pulse', 'left', hasBastionPlate);
+    // Seed initial Blight siege cluster (1 Hive + 9 Spores)
+    spawnBlightWave(board, 9, 1, 0, 2);
+  } else {
+    // Carry over surviving friendly units (restored to max shield) and clear old leftover blight
+    for (let r = 0; r < GRID_SIZE; r += 1) {
+      for (let c = 0; c < GRID_SIZE; c += 1) {
+        const cell = board[r][c];
+        if (!cell) continue;
+        if (cell.faction === 'blight') {
+          board[r][c] = null;
+        } else {
+          const baseShield = UNIT_SPECS[cell.unitType || 'pulse'].baseShield;
+          const fullShield = Math.max(1, baseShield + (hasBastionPlate ? 1 : 0));
+          board[r][c] = { ...cell, shieldHp: fullShield, maxShield: fullShield };
+        }
+      }
+    }
+    // Ensure at least 1 friendly anchor exists
+    if (countFriendlyUnits(board) === 0) {
+      board[3][1] = makeUnitCell('pulse', 'right', hasBastionPlate);
+    }
+    const hiveCount = boss?.id === 'blight_matriarch' ? 2 : stage >= 4 ? 2 : 1;
+    const hiveHp = boss?.id === 'blight_matriarch' || stage >= 5 ? 3 : 2;
+    const thornCount =
+      boss?.id === 'thorn_carapace' ? 5 : stage >= 2 ? Math.min(4, stage - 1) : 0;
+    const sporeCount = Math.min(13, 8 + stage);
+    spawnBlightWave(board, sporeCount, hiveCount, thornCount, hiveHp);
+  }
+
+  // Place special terrain tiles
+  const allCoords: Coord[] = [];
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      allCoords.push({ r, c });
+    }
+  }
+  const terrainPool = shuffle(allCoords);
+  const multCount = stage >= 3 ? 3 : 2;
+  const veinCount = 2;
+  let tIdx = 0;
+  for (let i = 0; i < multCount && tIdx < terrainPool.length; i += 1, tIdx += 1) {
+    const pt = terrainPool[tIdx];
+    terrain[pt.r][pt.c] = 'mult_x2';
+  }
+  for (let i = 0; i < veinCount && tIdx < terrainPool.length; i += 1, tIdx += 1) {
+    const pt = terrainPool[tIdx];
+    terrain[pt.r][pt.c] = 'gold_vein';
+  }
+
+  return { board, terrain };
+}
+
+export function generateHand(
+  stage = 1,
+  enchantModStacks = 0,
+  guaranteeEnchant = false
+): HandTile[] {
+  const shuffledTypes = shuffle(ALL_UNIT_TYPES);
+  const hand: HandTile[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const unitType = i < 3 ? shuffledTypes[i] : randomFrom(ALL_UNIT_TYPES);
+    hand.push({
+      uid: nextUid('unit'),
+      unitType,
+      color: UNIT_SPECS[unitType].color,
+      direction: randomFrom(DIRECTIONS),
+      placed: false,
+    });
+  }
+
+  if (guaranteeEnchant) {
+    for (let i = 0; i < hand.length; i += 1) {
+      hand[i].enchant = pickWeightedEnchantment();
+    }
+    return hand;
+  }
+
+  const firstChance = Math.min(0.92, 0.36 + (stage - 1) * 0.08 + enchantModStacks * 0.22);
+  const secondChance = Math.min(0.65, (stage >= 2 ? 0.16 : 0.06) + enchantModStacks * 0.16);
+  const indices = shuffle([0, 1, 2]);
+
+  if (Math.random() < firstChance) {
+    hand[indices[0]].enchant = pickWeightedEnchantment();
+  }
+  if (Math.random() < secondChance) {
+    hand[indices[1]].enchant = pickWeightedEnchantment();
+  }
+
+  return hand;
+}
+
+export function canPlaceTileAt(board: Board, r: number, c: number): boolean {
+  return inBounds(r, c) && board[r][c] === null;
+}
+
+export function canSwapCells(board: Board, a: Coord, b: Coord): boolean {
+  if (!inBounds(a.r, a.c) || !inBounds(b.r, b.c)) return false;
+  if (Math.abs(a.r - b.r) + Math.abs(a.c - b.c) !== 1) return false;
+  const cellA = board[a.r][a.c];
+  const cellB = board[b.r][b.c];
+  return cellA !== null || cellB !== null;
+}
+
+export function hasAnyValidMove(
+  board: Board,
+  hand: HandTile[],
+  heldTile: HandTile | null,
+  swapsRemaining: number
+): boolean {
+  const hasPlaceableTile =
+    hand.some((t) => !t.placed) || (heldTile !== null && !heldTile.placed);
+  if (hasPlaceableTile && countEmptyCells(board) > 0) {
+    return true;
+  }
+  if (swapsRemaining > 0) {
+    for (let r = 0; r < GRID_SIZE; r += 1) {
+      for (let c = 0; c < GRID_SIZE; c += 1) {
+        if (r + 1 < GRID_SIZE && canSwapCells(board, { r, c }, { r: r + 1, c })) return true;
+        if (c + 1 < GRID_SIZE && canSwapCells(board, { r, c }, { r, c: c + 1 })) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function getNextTurnThreatCoords(board: Board): Coord[] {
+  const threatKeys = new Set<string>();
+  const coords: Coord[] = [];
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      const cell = board[r][c];
+      if (!cell || cell.faction !== 'blight') continue;
+      for (const d of ORTHO_DIRS) {
+        const nr = r + d.dr;
+        const nc = c + d.dc;
+        if (inBounds(nr, nc) && board[nr][nc] === null) {
+          const k = `${nr},${nc}`;
+          if (!threatKeys.has(k)) {
+            threatKeys.add(k);
+            coords.push({ r: nr, c: nc });
+          }
+        }
+      }
+    }
+  }
+  return coords;
+}
+
+interface CombatOutcome {
+  damageMap: Map<string, number>;
+  targetCoords: Coord[];
+  pushArrowCoords: Coord[];
+  wallCrushCount: number;
+  enchantBombTriggered: boolean;
+  enchantBombCoords: Coord[];
+  crossBombCoords: Coord[];
+}
+
+function addDamage(damageMap: Map<string, number>, r: number, c: number, dmg: number) {
+  const key = `${r},${c}`;
+  damageMap.set(key, (damageMap.get(key) || 0) + dmg);
+}
+
+function simulateCombatPlacement(
+  state: RunState,
+  simBoard: Board,
+  tile: HandTile,
+  r: number,
+  c: number,
+  mutateBoard: boolean
+): {
+  feedback: ClearFeedback | null;
+  preview: ClearPreviewEvaluation;
+  arcMultGain: number;
+  goldEarned: number;
+  newCombo: number;
+  newPurgeCounter: number;
+  fullPurgeTriggered: boolean;
+} {
+  const hasWallAnchor = state.relics.includes('wall_anchor');
+  const hasBastionPlate = state.relics.includes('bastion_plate');
+  const hasSolarEcho = state.relics.includes('solar_echo');
+  const level = state.unitLevels[tile.unitType] || 1;
+  const stats = getUnitStats(tile.unitType, level);
+  const enchant = tile.enchant;
+  const bonusDmg = enchant === 'prism' ? 1 : 0;
+
+  const damageMap = new Map<string, number>();
+  const targetCoordKeys = new Set<string>();
+  const targetCoords: Coord[] = [];
+  const pushArrowCoords: Coord[] = [];
+  let wallCrushCount = 0;
+
+  const markTarget = (pt: Coord) => {
+    const k = `${pt.r},${pt.c}`;
+    if (!targetCoordKeys.has(k)) {
+      targetCoordKeys.add(k);
+      targetCoords.push(pt);
+    }
+  };
+
+  // Place unit if it is a persistent unit (flank, pulse, ram)
+  if (tile.unitType !== 'blast') {
+    simBoard[r][c] = makeUnitCell(tile.unitType, tile.direction, hasBastionPlate, enchant);
+  }
+
+  // 1. Unit combat effect
+  if (tile.unitType === 'flank') {
+    for (const d of ALL_8_DIRS) {
+      const trapped: Coord[] = [];
+      let nr = r + d.dr;
+      let nc = c + d.dc;
+      while (inBounds(nr, nc)) {
+        const cell = simBoard[nr][nc];
+        if (!cell) break;
+        if (cell.faction === 'blight') {
+          trapped.push({ r: nr, c: nc });
+          nr += d.dr;
+          nc += d.dc;
+          continue;
+        }
+        // Found friendly anchor
+        if (trapped.length > 0) {
+          for (const pt of trapped) {
+            markTarget(pt);
+            addDamage(damageMap, pt.r, pt.c, stats.dmg + bonusDmg);
+          }
+        }
+        break;
+      }
+      // Wall Anchor relic allows pincering directly against the board edge!
+      if (hasWallAnchor && !inBounds(nr, nc) && trapped.length > 0) {
+        for (const pt of trapped) {
+          markTarget(pt);
+          addDamage(damageMap, pt.r, pt.c, stats.dmg + bonusDmg);
+        }
+      }
+    }
+  } else if (tile.unitType === 'pulse') {
+    for (const d of ORTHO_DIRS) {
+      for (let dist = 1; dist <= stats.range; dist += 1) {
+        const nr = r + d.dr * dist;
+        const nc = c + d.dc * dist;
+        if (!inBounds(nr, nc)) break;
+        markTarget({ r: nr, c: nc });
+        const cell = simBoard[nr][nc];
+        if (cell?.faction === 'blight') {
+          addDamage(damageMap, nr, nc, stats.dmg + bonusDmg);
+        }
+      }
+    }
+  } else if (tile.unitType === 'ram') {
+    const delta = DIR_DELTAS[tile.direction];
+    const reach = hasSolarEcho ? 5 : stats.range;
+    let firstHitIdx = -1;
+
+    for (let step = 1; step <= reach; step += 1) {
+      const nr = r + delta.dr * step;
+      const nc = c + delta.dc * step;
+      if (!inBounds(nr, nc)) break;
+      pushArrowCoords.push({ r: nr, c: nc });
+      if (simBoard[nr][nc] !== null) {
+        firstHitIdx = step;
+        break;
+      }
+    }
+
+    if (firstHitIdx !== -1) {
+      const chain: Coord[] = [];
+      let step = firstHitIdx;
+      while (chain.length < 3) {
+        const nr = r + delta.dr * step;
+        const nc = c + delta.dc * step;
+        if (!inBounds(nr, nc) || simBoard[nr][nc] === null) break;
+        chain.push({ r: nr, c: nc });
+        step += 1;
+      }
+
+      const endR = r + delta.dr * step;
+      const endC = c + delta.dc * step;
+      const canSlide = inBounds(endR, endC) && simBoard[endR][endC] === null;
+
+      if (canSlide) {
+        // Slide chain 1 cell forward
+        if (mutateBoard) {
+          for (let i = chain.length - 1; i >= 0; i -= 1) {
+            const pt = chain[i];
+            simBoard[pt.r + delta.dr][pt.c + delta.dc] = simBoard[pt.r][pt.c];
+            simBoard[pt.r][pt.c] = null;
+          }
+        }
+        for (const pt of chain) {
+          const targetPt = mutateBoard
+            ? { r: pt.r + delta.dr, c: pt.c + delta.dc }
+            : pt;
+          const targetCell = simBoard[targetPt.r][targetPt.c];
+          markTarget(targetPt);
+          if (targetCell?.faction === 'blight') {
+            addDamage(damageMap, targetPt.r, targetPt.c, stats.dmg + bonusDmg);
+          }
+        }
+      } else {
+        // Wall Crush or Stopper Collision!
+        wallCrushCount += 1;
+        const crushDmg = stats.crushDmg + bonusDmg + (hasSolarEcho ? 1 : 0);
+        for (const pt of chain) {
+          markTarget(pt);
+          const targetCell = simBoard[pt.r][pt.c];
+          if (targetCell?.faction === 'blight') {
+            addDamage(damageMap, pt.r, pt.c, crushDmg);
+          }
+        }
+        // Also damage the stopper if it's an enemy Blight
+        if (inBounds(endR, endC) && simBoard[endR][endC]?.faction === 'blight') {
+          markTarget({ r: endR, c: endC });
+          addDamage(damageMap, endR, endC, crushDmg);
+        }
+      }
+    }
+  } else {
+    // Blast Charge (3x3 AoE)
+    for (let dr = -1; dr <= 1; dr += 1) {
+      for (let dc = -1; dc <= 1; dc += 1) {
+        const nr = r + dr;
+        const nc = c + dc;
+        if (!inBounds(nr, nc)) continue;
+        markTarget({ r: nr, c: nc });
+        const cell = simBoard[nr][nc];
+        if (cell?.faction === 'blight') {
+          addDamage(damageMap, nr, nc, stats.dmg + bonusDmg);
+        }
+      }
+    }
+  }
+
+  // Chain Bomb Enchantment adds 3x3 secondary blast if any blight hit or blast unit
+  const enchantBombCoords: Coord[] = [];
+  const hasAnyHit = damageMap.size > 0;
+  let enchantBombTriggered = false;
+  if (enchant === 'bomb' && (hasAnyHit || tile.unitType === 'blast')) {
+    enchantBombTriggered = true;
+    for (let dr = -1; dr <= 1; dr += 1) {
+      for (let dc = -1; dc <= 1; dc += 1) {
+        const nr = r + dr;
+        const nc = c + dc;
+        if (!inBounds(nr, nc)) continue;
+        markTarget({ r: nr, c: nc });
+        if (simBoard[nr][nc]?.faction === 'blight') {
+          addDamage(damageMap, nr, nc, 2);
+          enchantBombCoords.push({ r: nr, c: nc });
+        }
+      }
+    }
+  }
+
+  // Resolve preliminary kills to check if Orbital Strike (cross_bomb) fires on every 3rd purge
+  let prelimKillCount = 0;
+  for (const [k, dmg] of damageMap.entries()) {
+    const [kr, kc] = k.split(',').map(Number);
+    const cell = simBoard[kr][kc];
+    if (cell?.faction === 'blight' && (cell.hp || 1) <= dmg) {
+      prelimKillCount += 1;
+    }
+  }
+
+  const crossBombCoords: Coord[] = [];
+  const willTriggerRelics: RelicId[] = [];
+  const willTriggerOrbital =
+    state.relics.includes('cross_bomb') &&
+    prelimKillCount > 0 &&
+    (state.purgeCounter + 1) % 3 === 0;
+
+  if (willTriggerOrbital) {
+    willTriggerRelics.push('cross_bomb');
+    for (let rr = 2; rr <= 4; rr += 1) {
+      for (let cc = 2; cc <= 4; cc += 1) {
+        crossBombCoords.push({ r: rr, c: cc });
+        markTarget({ r: rr, c: cc });
+        if (simBoard[rr][cc]?.faction === 'blight') {
+          addDamage(damageMap, rr, cc, 2);
+        }
+      }
+    }
+  }
+
+  // Compute final kills & damaged coords
+  const killCoords: Coord[] = [];
+  const damageCoords: Coord[] = [];
+  const purgedColors: Record<string, BlockColor> = {};
+  let hivesDestroyed = 0;
+  let thornsDestroyed = 0;
+  let terrainMultCount = state.terrain[r]?.[c] === 'mult_x2' ? 1 : 0;
+  let terrainGoldCount = state.terrain[r]?.[c] === 'gold_vein' ? 1 : 0;
+
+  for (const [k, dmg] of damageMap.entries()) {
+    const [kr, kc] = k.split(',').map(Number);
+    const cell = simBoard[kr][kc];
+    if (!cell || cell.faction !== 'blight') continue;
+    const hp = cell.hp || 1;
+    if (hp <= dmg) {
+      killCoords.push({ r: kr, c: kc });
+      purgedColors[k] = 'red';
+      if (cell.blightKind === 'hive') hivesDestroyed += 1;
+      if (cell.blightKind === 'thorn') thornsDestroyed += 1;
+
+      const tType = state.terrain[kr]?.[kc];
+      if (tType === 'mult_x2') terrainMultCount += 1;
+      if (tType === 'gold_vein') terrainGoldCount += 1;
+
+      if (mutateBoard) {
+        simBoard[kr][kc] = null;
+      }
+    } else {
+      damageCoords.push({ r: kr, c: kc });
+      if (mutateBoard) {
+        simBoard[kr][kc] = { ...cell, hp: hp - dmg };
+      }
+    }
+  }
+
+  const purgedCount = killCoords.length;
+  const blightBefore = countBlightCells(state.board);
+  const currentMult = Number((1 + state.combo * 0.5 + state.stageArcMult).toFixed(2));
+
+  if (purgedCount === 0 && damageCoords.length === 0) {
+    // Placement only (no enemy hit)
+    return {
+      feedback: null,
+      preview: {
+        targetCoords,
+        killCoords: [],
+        damageCoords: [],
+        pushArrowCoords,
+        willTriggerRelics: [],
+        willTriggerEnchants: [],
+        estimatedBase: 10,
+        estimatedMult: currentMult,
+        estimatedPoints: 10,
+        estimatedGold: terrainGoldCount * 2,
+        willTriggerBoostTile: terrainMultCount > 0,
+        willTriggerGoldVein: terrainGoldCount > 0,
+        wallCrushCount,
+      },
+      arcMultGain: 0,
+      goldEarned: terrainGoldCount * 2,
+      newCombo: state.combo,
+      newPurgeCounter: state.purgeCounter,
+      fullPurgeTriggered: false,
+    };
+  }
+
+  // Scoring calculation!
+  const newCombo = purgedCount > 0 ? state.combo + 1 : state.combo;
+  const newPurgeCounter = purgedCount > 0 ? state.purgeCounter + 1 : state.purgeCounter;
+  const scoreSteps: ScoreStep[] = [];
+
+  let runningBase = 0;
+  let runningMult = Number((1 + newCombo * 0.5 + state.stageArcMult).toFixed(2));
+
+  // Base damage/purge points
+  if (purgedCount > 0) {
+    const modKey: BlockModId =
+      tile.unitType === 'flank'
+        ? 'mod_flank_power'
+        : tile.unitType === 'pulse'
+        ? 'mod_pulse_power'
+        : tile.unitType === 'ram'
+        ? 'mod_ram_power'
+        : 'mod_blast_power';
+    const modBonus = (state.blockMods[modKey] || 0) * 35;
+    const perKill = stats.baseScorePerKill + modBonus;
+    const killBase = purgedCount * perKill;
+
+    runningBase += killBase;
+    runningMult = Number((runningMult + stats.multAdd).toFixed(2));
+
+    const uCopy = UNIT_COPY[tile.unitType];
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: `${uCopy.nameEn} ×${purgedCount}`,
+      labelZh: `${uCopy.nameZh} 净化 ×${purgedCount}`,
+      valueText: `+${killBase} · +${stats.multAdd}×`,
+      runningBase,
+      runningMult,
+      accentColor: '#12C482',
+      unitType: tile.unitType,
+    });
+  } else {
+    // Chip damage step
+    const chipBase = damageCoords.length * 45;
+    runningBase += chipBase;
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: `Armor Hit ×${damageCoords.length}`,
+      labelZh: `破甲伤害 ×${damageCoords.length}`,
+      valueText: `+${chipBase}`,
+      runningBase,
+      runningMult,
+      accentColor: '#2596FF',
+      unitType: tile.unitType,
+    });
+  }
+
+  if (hivesDestroyed > 0) {
+    const hivePts = hivesDestroyed * 250;
+    runningBase += hivePts;
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: `Hive Crushed ×${hivesDestroyed}`,
+      labelZh: `摧毁母巢 ×${hivesDestroyed}`,
+      valueText: `+${hivePts}`,
+      runningBase,
+      runningMult,
+      accentColor: '#9333EA',
+    });
+  }
+
+  if (wallCrushCount > 0 && tile.unitType === 'ram') {
+    const crushBase = wallCrushCount * 110;
+    runningBase += crushBase;
+    runningMult = Number((runningMult + 0.4).toFixed(2));
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Wall Crush',
+      labelZh: '撞墙碾压',
+      valueText: `+${crushBase} · +0.4×`,
+      runningBase,
+      runningMult,
+      accentColor: '#D97706',
+    });
+  }
+
+  let goldEarned = terrainGoldCount * 2 + hivesDestroyed;
+  if (hivesDestroyed > 0 && state.relics.includes('midas_touch') === false) {
+    // Hives always drop +1g
+  }
+
+  const willTriggerEnchants: TileEnchantment[] = [];
+  if (enchant === 'bomb' && enchantBombTriggered) {
+    willTriggerEnchants.push('bomb');
+    runningBase += 150;
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Chain Bomb',
+      labelZh: '爆破附魔',
+      valueText: '+150',
+      runningBase,
+      runningMult,
+      accentColor: '#E11D48',
+    });
+  }
+  if (enchant === 'gilded' && purgedCount > 0) {
+    willTriggerEnchants.push('gilded');
+    const gildedGold = Math.max(2, purgedCount);
+    goldEarned += gildedGold;
+    runningBase += 80;
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Gilded Core',
+      labelZh: '镀金附魔',
+      valueText: `+80 · +${gildedGold}g`,
+      runningBase,
+      runningMult,
+      accentColor: '#D97706',
+    });
+  }
+  if (enchant === 'prism') {
+    willTriggerEnchants.push('prism');
+    runningMult = Number((runningMult + 1.0).toFixed(2));
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Overdrive Prism',
+      labelZh: '超载棱镜',
+      valueText: '+1.0×',
+      runningBase,
+      runningMult,
+      accentColor: '#7C3AED',
+    });
+  }
+  if (enchant === 'glass') {
+    willTriggerEnchants.push('glass');
+    runningBase += 120;
+    runningMult = Number((runningMult * 1.5).toFixed(2));
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Crystal Lens',
+      labelZh: '水晶附魔',
+      valueText: '+120 · ×1.5',
+      runningBase,
+      runningMult,
+      accentColor: '#0EA5E9',
+    });
+  }
+
+  // Relics!
+  if (state.relics.includes('twin_resonance') && purgedCount >= 3) {
+    willTriggerRelics.push('twin_resonance');
+    runningBase += 350;
+    runningMult = Number((runningMult * 1.5).toFixed(2));
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Multi-Purge',
+      labelZh: '连杀共振',
+      valueText: '+350 · ×1.5',
+      runningBase,
+      runningMult,
+      accentColor: '#7C3AED',
+      relicId: 'twin_resonance',
+    });
+  }
+
+  if (state.relics.includes('midas_touch') && hivesDestroyed + thornsDestroyed > 0) {
+    const bounty = (hivesDestroyed + thornsDestroyed) * 2;
+    goldEarned += bounty;
+    willTriggerRelics.push('midas_touch');
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Bounty Hunter',
+      labelZh: '赏金猎手',
+      valueText: `+${bounty}g`,
+      runningBase,
+      runningMult,
+      accentColor: '#059669',
+      relicId: 'midas_touch',
+    });
+  }
+
+  let arcMultGain = 0;
+  if (
+    state.relics.includes('cobalt_prism') &&
+    purgedCount > 0 &&
+    (tile.unitType === 'pulse' || tile.unitType === 'blast')
+  ) {
+    arcMultGain = Number((purgedCount * 0.15).toFixed(2));
+    runningMult = Number((runningMult + arcMultGain).toFixed(2));
+    willTriggerRelics.push('cobalt_prism');
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Arc Amplifier',
+      labelZh: '脉冲增幅仪',
+      valueText: `+${arcMultGain}×`,
+      runningBase,
+      runningMult,
+      accentColor: '#2563EB',
+      relicId: 'cobalt_prism',
+    });
+  }
+
+  if (hasSolarEcho && wallCrushCount > 0 && tile.unitType === 'ram') {
+    runningBase += 250;
+    runningMult = Number((runningMult + 0.5).toFixed(2));
+    willTriggerRelics.push('solar_echo');
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Ram Momentum',
+      labelZh: '冲锋号角',
+      valueText: '+250 · +0.5×',
+      runningBase,
+      runningMult,
+      accentColor: '#D97706',
+      relicId: 'solar_echo',
+    });
+  }
+
+  if (terrainGoldCount > 0) {
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Gold Vein',
+      labelZh: '金币矿脉',
+      valueText: `+${terrainGoldCount * 2}g`,
+      runningBase,
+      runningMult,
+      accentColor: '#D97706',
+    });
+  }
+
+  if (terrainMultCount > 0) {
+    const factor = Math.pow(2, terrainMultCount);
+    runningMult = Number((runningMult * factor).toFixed(2));
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: terrainMultCount > 1 ? `Boost Tile ×${factor}` : 'Boost Tile',
+      labelZh: terrainMultCount > 1 ? `倍率地格 ×${factor}` : '倍率地格',
+      valueText: `×${factor}`,
+      runningBase,
+      runningMult,
+      accentColor: '#0891B2',
+    });
+  }
+
+  if (state.relics.includes('last_stand') && blightBefore >= 18) {
+    runningMult = Number((runningMult * 3).toFixed(2));
+    willTriggerRelics.push('last_stand');
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Last Stand',
+      labelZh: '背水一战',
+      valueText: '×3',
+      runningBase,
+      runningMult,
+      accentColor: '#E11D48',
+      relicId: 'last_stand',
+    });
+  }
+
+  if (willTriggerOrbital) {
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Orbital Strike',
+      labelZh: '轨道炮打击',
+      valueText: '3×3!',
+      runningBase,
+      runningMult,
+      accentColor: '#E11D48',
+      relicId: 'cross_bomb',
+    });
+  }
+
+  // Full Board Purge check!
+  const remainingBlightPreview = blightBefore - purgedCount;
+  const fullPurgeTriggered = purgedCount > 0 && remainingBlightPreview <= 0;
+  if (fullPurgeTriggered) {
+    runningBase += 500;
+    goldEarned += 2;
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'FULL PURGE!',
+      labelZh: '全图肃清！',
+      valueText: '+500 · +2g',
+      runningBase,
+      runningMult,
+      accentColor: '#059669',
+    });
+  }
+
+  const totalActionPoints = Math.round(runningBase * runningMult);
+  scoreSteps.push({
+    id: nextUid('step'),
+    labelEn: 'Total',
+    labelZh: '合计得分',
+    valueText: `+${totalActionPoints.toLocaleString()}`,
+    runningBase,
+    runningMult,
+    accentColor: '#059669',
+    isFinal: true,
+  });
+
+  if (mutateBoard && fullPurgeTriggered) {
+    // Respawn a fresh Blight surge so player can continue fighting or cash out
+    spawnBlightWave(simBoard, 4, 1, state.stage >= 3 ? 1 : 0, 2);
+  }
+
+  return {
+    feedback: {
+      purgedCoords: killCoords,
+      damagedCoords: damageCoords,
+      purgedColors,
+      triggeredRelics: willTriggerRelics,
+      unitType: tile.unitType,
+      baseScore: runningBase,
+      multiplier: runningMult,
+      totalPoints: totalActionPoints,
+      goldEarned,
+      purgedCount,
+      hivesDestroyed,
+      wallCrushCount,
+      fullPurgeTriggered,
+      crossBombCoords,
+      enchantBombCoords,
+      scoreSteps,
+    },
+    preview: {
+      targetCoords,
+      killCoords,
+      damageCoords,
+      pushArrowCoords,
+      willTriggerRelics,
+      willTriggerEnchants,
+      estimatedBase: runningBase,
+      estimatedMult: runningMult,
+      estimatedPoints: totalActionPoints + 10,
+      estimatedGold: goldEarned,
+      willTriggerBoostTile: terrainMultCount > 0,
+      willTriggerGoldVein: terrainGoldCount > 0,
+      wallCrushCount,
+    },
+    arcMultGain,
+    goldEarned,
+    newCombo,
+    newPurgeCounter,
+    fullPurgeTriggered,
+  };
+}
+
+export function evaluatePlacePreview(
+  state: RunState,
+  tile: HandTile,
+  r: number,
+  c: number
+): ClearPreviewEvaluation {
+  const currentMult = Number((1 + state.combo * 0.5 + state.stageArcMult).toFixed(2));
+  if (!canPlaceTileAt(state.board, r, c)) {
+    return {
+      targetCoords: [],
+      killCoords: [],
+      damageCoords: [],
+      pushArrowCoords: [],
+      willTriggerRelics: [],
+      willTriggerEnchants: [],
+      estimatedBase: 0,
+      estimatedMult: currentMult,
+      estimatedPoints: 0,
+      estimatedGold: 0,
+      willTriggerBoostTile: false,
+      willTriggerGoldVein: false,
+      wallCrushCount: 0,
+    };
+  }
+  const sim = cloneBoard(state.board);
+  return simulateCombatPlacement(state, sim, tile, r, c, false).preview;
+}
+
+export function evaluateSwapPreview(
+  state: RunState,
+  a: Coord,
+  b: Coord
+): { valid: boolean; triggersFlankCount: number } {
+  if (!canSwapCells(state.board, a, b)) {
+    return { valid: false, triggersFlankCount: 0 };
+  }
+  return { valid: true, triggersFlankCount: 0 };
+}
+
+function applyBlightSpreadTurnEnd(
+  state: RunState,
+  board: Board,
+  turnsRemainingAfter: number
+): TurnEndSummary {
+  if (turnsRemainingAfter <= 0) {
+    return {
+      infectedCoords: [],
+      blockedCoords: [],
+      gravityShifted: false,
+      overloadTriggered: countBlightCells(board) >= BLIGHT_OVERLOAD_LIMIT,
+      blightCountAfter: countBlightCells(board),
+    };
+  }
+
+  let gravityShifted = false;
+  if (state.boss?.id === 'plague_wind') {
+    for (let r = GRID_SIZE - 2; r >= 0; r -= 1) {
+      for (let c = 0; c < GRID_SIZE; c += 1) {
+        if (board[r][c] !== null && board[r + 1][c] === null) {
+          board[r + 1][c] = board[r][c];
+          board[r][c] = null;
+          gravityShifted = true;
+        }
+      }
+    }
+  }
+
+  const shieldDmg = state.boss?.id === 'shield_breaker' ? 2 : 1;
+  const infectedCoords: Coord[] = [];
+  const blockedCoords: Coord[] = [];
+  const infectedSet = new Set<string>();
+
+  const tryInfectOrAttack = (nr: number, nc: number, kind: BlightKind) => {
+    if (!inBounds(nr, nc)) return false;
+    const target = board[nr][nc];
+    if (target === null) {
+      const k = `${nr},${nc}`;
+      if (infectedSet.has(k)) return false;
+      infectedSet.add(k);
+      board[nr][nc] = makeBlightCell(kind, kind === 'thorn' ? 2 : 1);
+      infectedCoords.push({ r: nr, c: nc });
+      return true;
+    }
+    if (target.faction === 'unit') {
+      const nextShield = (target.shieldHp || 1) - shieldDmg;
+      blockedCoords.push({ r: nr, c: nc });
+      if (nextShield <= 0) {
+        board[nr][nc] = null;
+      } else {
+        board[nr][nc] = { ...target, shieldHp: nextShield };
+      }
+      return true;
+    }
+    return false;
+  };
+
+  // Snapshot current blight positions before spread
+  const hives: Coord[] = [];
+  const normalBlight: Coord[] = [];
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      const cell = board[r][c];
+      if (cell?.faction === 'blight') {
+        if (cell.blightKind === 'hive') hives.push({ r, c });
+        else normalBlight.push({ r, c });
+      }
+    }
+  }
+
+  // 1. Hives each launch up to 2 adjacent spreads/attacks
+  for (const hPt of hives) {
+    let attempts = 0;
+    for (const d of shuffle(ORTHO_DIRS)) {
+      if (attempts >= 2) break;
+      const nr = hPt.r + d.dr;
+      const nc = hPt.c + d.dc;
+      if (tryInfectOrAttack(nr, nc, 'spore')) {
+        attempts += 1;
+      }
+    }
+  }
+
+  // 2. Normal Spores / Thorns spread proportionally to surviving count
+  const totalNormals = normalBlight.length;
+  const maxNormalSpreads =
+    totalNormals > 0
+      ? Math.min(5, Math.max(1, Math.ceil(totalNormals / 3))) +
+        (state.boss?.id === 'blight_matriarch' ? 2 : 0)
+      : 0;
+
+  let normalSpreadDone = 0;
+  for (const pt of shuffle(normalBlight)) {
+    if (normalSpreadDone >= maxNormalSpreads) break;
+    const dirs = shuffle(ORTHO_DIRS);
+    for (const d of dirs) {
+      const nr = pt.r + d.dr;
+      const nc = pt.c + d.dc;
+      const spawnKind: BlightKind =
+        state.boss?.id === 'thorn_carapace' && Math.random() < 0.35 ? 'thorn' : 'spore';
+      if (tryInfectOrAttack(nr, nc, spawnKind)) {
+        normalSpreadDone += 1;
+        break;
+      }
+    }
+  }
+
+  const blightCountAfter = countBlightCells(board);
+  return {
+    infectedCoords,
+    blockedCoords,
+    gravityShifted,
+    overloadTriggered: blightCountAfter >= BLIGHT_OVERLOAD_LIMIT,
+    blightCountAfter,
+  };
+}
+
+function finalizeTurnAdvanceIfEmpty(
+  state: RunState,
+  board: Board,
+  nextHand: HandTile[],
+  nextCombo: number,
+  nextPurgedThisTurn: boolean,
+  comboShieldUsed: boolean
+): {
+  turnsRemaining: number;
+  hand: HandTile[];
+  combo: number;
+  purgedThisTurn: boolean;
+  comboShieldUsedThisStage: boolean;
+  holdUsedThisTurn: boolean;
+  swapsRemaining: number;
+  turnEndSummary: TurnEndSummary | null;
+} {
+  let turnsRemaining = state.turnsRemaining;
+  let handForNext = nextHand;
+  let combo = nextCombo;
+  let purgedThisTurn = nextPurgedThisTurn;
+  let shield = comboShieldUsed;
+  let holdUsed = state.holdUsedThisTurn;
+  let swapsRemaining = state.swapsRemaining;
+  let turnEndSummary: TurnEndSummary | null = null;
+
+  if (nextHand.every((p) => p.placed)) {
+    turnsRemaining = Math.max(0, state.turnsRemaining - 1);
+
+    if (!purgedThisTurn) {
+      if (state.relics.includes('combo_shield') && !shield && combo > 0) {
+        shield = true;
+      } else {
+        combo = 0;
+      }
+    }
+
+    purgedThisTurn = false;
+    holdUsed = false;
+    swapsRemaining = 1;
+
+    if (turnsRemaining > 0) {
+      handForNext = generateHand(state.stage, state.blockMods.mod_enchant_craft || 0, false);
+      turnEndSummary = applyBlightSpreadTurnEnd(state, board, turnsRemaining);
+    }
+  }
+
+  return {
+    turnsRemaining,
+    hand: handForNext,
+    combo,
+    purgedThisTurn,
+    comboShieldUsedThisStage: shield,
+    holdUsedThisTurn: holdUsed,
+    swapsRemaining,
+    turnEndSummary,
+  };
+}
+
+export function applyHoldAction(
+  state: RunState,
+  handTileUid: string
+): { nextState: RunState; turnEndSummary: TurnEndSummary | null } | null {
+  if (state.phase !== 'PLAYING' || state.holdUsedThisTurn) return null;
+  const idx = state.hand.findIndex((p) => p.uid === handTileUid && !p.placed);
+  if (idx === -1) return null;
+
+  const targetTile = state.hand[idx];
+  const prevHeld = state.heldTile;
+  const board = cloneBoard(state.board);
+
+  let nextHand: HandTile[];
+  if (prevHeld) {
+    nextHand = state.hand.map((p, i) => (i === idx ? { ...prevHeld, placed: false } : p));
+  } else {
+    nextHand = state.hand.map((p, i) => (i === idx ? { ...p, placed: true } : p));
+  }
+
+  const turnUpdate = finalizeTurnAdvanceIfEmpty(
+    { ...state, holdUsedThisTurn: true },
+    board,
+    nextHand,
+    state.combo,
+    state.purgedThisTurn,
+    state.comboShieldUsedThisStage
+  );
+
+  let phase: RunState['phase'] = state.phase;
+  let gameOverReason: RunState['gameOverReason'] = state.gameOverReason;
+
+  if (turnUpdate.turnEndSummary?.overloadTriggered) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'blight_overload';
+  } else if (turnUpdate.turnsRemaining === 0 && state.stageScore < state.targetScore) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'out_of_turns';
+  } else if (
+    turnUpdate.turnsRemaining > 0 &&
+    !hasAnyValidMove(
+      board,
+      turnUpdate.hand,
+      { ...targetTile, placed: false },
+      turnUpdate.swapsRemaining
+    )
+  ) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'no_moves';
+  }
+
+  return {
+    nextState: {
+      ...state,
+      phase,
+      board,
+      gameOverReason,
+      heldTile: { ...targetTile, placed: false },
+      hand: turnUpdate.hand,
+      turnsRemaining: turnUpdate.turnsRemaining,
+      combo: turnUpdate.combo,
+      purgedThisTurn: turnUpdate.purgedThisTurn,
+      comboShieldUsedThisStage: turnUpdate.comboShieldUsedThisStage,
+      holdUsedThisTurn: turnUpdate.holdUsedThisTurn,
+      swapsRemaining: turnUpdate.swapsRemaining,
+    },
+    turnEndSummary: turnUpdate.turnEndSummary,
+  };
+}
+
+export function applyPlaceTile(
+  state: RunState,
+  tileUid: string,
+  r: number,
+  c: number
+): {
+  nextState: RunState;
+  feedback: ClearFeedback | null;
+  placedPoints: number;
+  turnEndSummary: TurnEndSummary | null;
+} | null {
+  const fromHold =
+    state.heldTile !== null && state.heldTile.uid === tileUid && !state.heldTile.placed;
+  const tileIndex = fromHold ? -1 : state.hand.findIndex((p) => p.uid === tileUid && !p.placed);
+  if (!fromHold && tileIndex === -1) return null;
+
+  const tile = fromHold ? state.heldTile! : state.hand[tileIndex];
+  if (!canPlaceTileAt(state.board, r, c)) return null;
+
+  const board = cloneBoard(state.board);
+  const terrain = cloneTerrain(state.terrain);
+
+  const placedPoints = 10;
+  const nextHand = fromHold
+    ? state.hand
+    : state.hand.map((p, idx) => (idx === tileIndex ? { ...p, placed: true } : p));
+  const nextHeldTile = fromHold ? null : state.heldTile;
+
+  const evalRes = simulateCombatPlacement(state, board, tile, r, c, true);
+
+  let addedScore = placedPoints;
+  let purgeCounter = evalRes.newPurgeCounter;
+  let stageArcMult = state.stageArcMult;
+  let coins = state.coins + evalRes.goldEarned;
+  let newCombo = evalRes.newCombo;
+  let purgedThisTurn = state.purgedThisTurn;
+
+  if (terrain[r]?.[c] === 'gold_vein') {
+    terrain[r][c] = null;
+  }
+
+  if (evalRes.feedback) {
+    if (evalRes.feedback.purgedCount > 0) {
+      purgedThisTurn = true;
+    }
+    addedScore += evalRes.feedback.totalPoints;
+    stageArcMult = Number((stageArcMult + evalRes.arcMultGain).toFixed(2));
+    for (const pt of evalRes.feedback.purgedCoords) {
+      if (terrain[pt.r]?.[pt.c] === 'gold_vein') {
+        terrain[pt.r][pt.c] = null;
+      }
+    }
+  }
+
+  const nextStageScore = state.stageScore + addedScore;
+  const nextTotalScore = state.totalScore + addedScore;
+
+  const turnUpdate = finalizeTurnAdvanceIfEmpty(
+    state,
+    board,
+    nextHand,
+    newCombo,
+    purgedThisTurn,
+    state.comboShieldUsedThisStage
+  );
+
+  let phase: RunState['phase'] = state.phase;
+  let gameOverReason: RunState['gameOverReason'] = null;
+
+  if (turnUpdate.turnEndSummary?.overloadTriggered) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'blight_overload';
+  } else if (turnUpdate.turnsRemaining === 0) {
+    if (nextStageScore < state.targetScore) {
+      phase = 'GAME_OVER';
+      gameOverReason = 'out_of_turns';
+    }
+  } else if (
+    !hasAnyValidMove(board, turnUpdate.hand, nextHeldTile, turnUpdate.swapsRemaining)
+  ) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'no_moves';
+  }
+
+  return {
+    nextState: {
+      ...state,
+      phase,
+      board,
+      terrain,
+      hand: turnUpdate.hand,
+      heldTile: nextHeldTile,
+      holdUsedThisTurn: turnUpdate.holdUsedThisTurn,
+      swapsRemaining: turnUpdate.swapsRemaining,
+      stageScore: nextStageScore,
+      totalScore: nextTotalScore,
+      turnsRemaining: turnUpdate.turnsRemaining,
+      coins,
+      combo: turnUpdate.combo,
+      purgedThisTurn: turnUpdate.purgedThisTurn,
+      comboShieldUsedThisStage: turnUpdate.comboShieldUsedThisStage,
+      purgeCounter,
+      stageArcMult,
+      gameOverReason,
+    },
+    feedback: evalRes.feedback,
+    placedPoints,
+    turnEndSummary: turnUpdate.turnEndSummary,
+  };
+}
+
+export function applySwapCells(
+  state: RunState,
+  a: Coord,
+  b: Coord
+): { nextState: RunState } | null {
+  if (state.phase !== 'PLAYING' || state.swapsRemaining <= 0) return null;
+  if (!canSwapCells(state.board, a, b)) return null;
+
+  const board = cloneBoard(state.board);
+  const tmp = board[a.r][a.c];
+  board[a.r][a.c] = board[b.r][b.c];
+  board[b.r][b.c] = tmp;
+
+  const nextSwaps = state.swapsRemaining - 1;
+  let phase: RunState['phase'] = state.phase;
+  let gameOverReason: RunState['gameOverReason'] = null;
+  if (!hasAnyValidMove(board, state.hand, state.heldTile, nextSwaps)) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'no_moves';
+  }
+
+  return {
+    nextState: {
+      ...state,
+      phase,
+      board,
+      swapsRemaining: nextSwaps,
+      gameOverReason,
+    },
+  };
+}
+
+export function applySingleBomb(
+  state: RunState,
+  centerR: number,
+  centerC: number
+): {
+  nextState: RunState;
+  clearedCoords: Coord[];
+  clearedColors: Record<string, BlockColor>;
+  points: number;
+  goldEarned: number;
+} {
+  const board = cloneBoard(state.board);
+  const terrain = cloneTerrain(state.terrain);
+  const clearedCoords: Coord[] = [];
+  const clearedColors: Record<string, BlockColor> = {};
+  let goldEarned = 0;
+  let blightKilled = 0;
+  let hivesKilled = 0;
+
+  for (let dr = -1; dr <= 1; dr += 1) {
+    for (let dc = -1; dc <= 1; dc += 1) {
+      const r = centerR + dr;
+      const c = centerC + dc;
+      if (!inBounds(r, c)) continue;
+      clearedCoords.push({ r, c });
+      const cell = board[r][c];
+      if (cell?.faction === 'blight') {
+        const nextHp = (cell.hp || 1) - 3;
+        if (nextHp <= 0) {
+          clearedColors[`${r},${c}`] = 'red';
+          blightKilled += 1;
+          if (cell.blightKind === 'hive') {
+            hivesKilled += 1;
+            goldEarned += 1;
+          }
+          board[r][c] = null;
+        } else {
+          board[r][c] = { ...cell, hp: nextHp };
+        }
+      }
+      if (terrain[r][c] === 'gold_vein') {
+        goldEarned += 2;
+        terrain[r][c] = null;
+      }
+    }
+  }
+
+  if (state.relics.includes('midas_touch') && hivesKilled > 0) {
+    goldEarned += hivesKilled * 2;
+  }
+
+  const mult = 1 + state.combo * 0.5 + state.stageArcMult;
+  const points = blightKilled > 0 ? Math.round((blightKilled * 95 + hivesKilled * 200) * mult) : 0;
+
+  if (countBlightCells(board) === 0) {
+    spawnBlightWave(board, 4, 1, 0, 2);
+  }
+
+  const idx = state.consumables.indexOf('single_bomb');
+  const nextConsumables = [...state.consumables];
+  if (idx !== -1) nextConsumables.splice(idx, 1);
+
+  return {
+    nextState: {
+      ...state,
+      phase: 'PLAYING',
+      board,
+      terrain,
+      consumables: nextConsumables,
+      stageScore: state.stageScore + points,
+      totalScore: state.totalScore + points,
+      coins: state.coins + goldEarned,
+      gameOverReason: null,
+    },
+    clearedCoords,
+    clearedColors,
+    points,
+    goldEarned,
+  };
+}
+
+export function applyReviveBlast(state: RunState): {
+  nextState: RunState;
+  clearedCoords: Coord[];
+  clearedColors: Record<string, BlockColor>;
+} {
+  const board = cloneBoard(state.board);
+  const clearedCoords: Coord[] = [];
+  const clearedColors: Record<string, BlockColor> = {};
+
+  for (let r = 2; r <= 4; r += 1) {
+    for (let c = 2; c <= 4; c += 1) {
+      clearedCoords.push({ r, c });
+      if (board[r][c]?.faction === 'blight') {
+        clearedColors[`${r},${c}`] = 'red';
+        board[r][c] = null;
+      }
+    }
+  }
+
+  // Also purge up to 5 extra spores if Blight is still near overload limit
+  const extraSpores: Coord[] = [];
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (board[r][c]?.faction === 'blight') extraSpores.push({ r, c });
+    }
+  }
+  for (const pt of shuffle(extraSpores).slice(0, 5)) {
+    clearedCoords.push(pt);
+    clearedColors[`${pt.r},${pt.c}`] = 'red';
+    board[pt.r][pt.c] = null;
+  }
+
+  const nextHand = generateHand(state.stage, state.blockMods.mod_enchant_craft || 0, true);
+
+  return {
+    nextState: {
+      ...state,
+      phase: 'PLAYING',
+      board,
+      hand: nextHand,
+      swapsRemaining: Math.max(1, state.swapsRemaining),
+      reviveUsed: true,
+      gameOverReason: null,
+    },
+    clearedCoords,
+    clearedColors,
+  };
+}
+
+export function createNewRun(luckyStart = false): RunState {
+  const startingRelics: RelicId[] = luckyStart ? [randomFrom(RARE_RELIC_IDS)] : [];
+  const unitLevels = createInitialUnitLevels();
+  const { board, terrain } = populateStageBoard(
+    null,
+    1,
+    null,
+    startingRelics.includes('bastion_plate')
+  );
+  return {
+    phase: 'PLAYING',
+    board,
+    terrain,
+    hand: generateHand(1, 0, false),
+    heldTile: null,
+    holdUsedThisTurn: false,
+    swapsRemaining: 1,
+    stage: 1,
+    boss: null,
+    stageScore: 0,
+    totalScore: 0,
+    targetScore: getTargetScore(1),
+    turnsRemaining: DEFAULT_MAX_TURNS,
+    maxTurns: DEFAULT_MAX_TURNS,
+    coins: 4,
+    combo: 0,
+    purgedThisTurn: false,
+    relics: startingRelics,
+    consumables: ['extra_swap'],
+    blockMods: createInitialBlockMods(),
+    unitLevels,
+    comboShieldUsedThisStage: false,
+    purgeCounter: 0,
+    stageArcMult: 0,
+    reviveUsed: false,
+    extraTurnsUsedThisStage: false,
+    shopOfferings: [],
+    shopRerollUsedPaid: false,
+    shopRerollUsedAd: false,
+    shopTakeAllUsed: false,
+    earlyClearDismissed: false,
+    gameOverReason: null,
+  };
+}
+
+export function generateShopOfferings(state: RunState): ShopCard[] {
+  const unownedRelics = ALL_RELIC_IDS.filter((id) => !state.relics.includes(id));
+  const cards: ShopCard[] = [];
+  const usedKeys = new Set<string>();
+
+  const tryPickCard = (
+    preferred: 'relic' | 'unit_upgrade' | 'consumable' | 'block_mod',
+    preferHighRarityRelic = false
+  ): ShopCard => {
+    const canOfferRelic = unownedRelics.length > 0 && state.relics.length < MAX_RELICS;
+    const canOfferConsumable = state.consumables.length < MAX_CONSUMABLES;
+
+    let category = preferred;
+    if (category === 'relic' && !canOfferRelic) category = 'unit_upgrade';
+    if (category === 'consumable' && !canOfferConsumable) category = 'unit_upgrade';
+
+    if (category === 'relic') {
+      let candidates = unownedRelics.filter((r) => !usedKeys.has(`relic:${r}`));
+      if (preferHighRarityRelic) {
+        const highRarity = candidates.filter((r) => RELIC_COPY[r].rarity !== 'common');
+        if (highRarity.length > 0) candidates = highRarity;
+      }
+      if (candidates.length > 0) {
+        const picked = randomFrom(candidates);
+        usedKeys.add(`relic:${picked}`);
+        return {
+          uid: nextUid('shop'),
+          category: 'relic',
+          itemId: picked,
+          rarity: RELIC_COPY[picked].rarity,
+        };
+      }
+    }
+
+    if (category === 'unit_upgrade') {
+      const candidates = ALL_UNIT_TYPES.filter((u) => !usedKeys.has(`unit:${u}`));
+      const picked = candidates.length > 0 ? randomFrom(candidates) : randomFrom(ALL_UNIT_TYPES);
+      usedKeys.add(`unit:${picked}`);
+      return {
+        uid: nextUid('shop'),
+        category: 'unit_upgrade',
+        itemId: picked,
+        rarity: UNIT_SPECS[picked].rarity,
+      };
+    }
+
+    if (category === 'consumable') {
+      const candidates = ALL_CONSUMABLE_IDS.filter((c) => !usedKeys.has(`consumable:${c}`));
+      if (candidates.length > 0) {
+        const picked = randomFrom(candidates);
+        usedKeys.add(`consumable:${picked}`);
+        return {
+          uid: nextUid('shop'),
+          category: 'consumable',
+          itemId: picked,
+          rarity: CONSUMABLE_COPY[picked].rarity,
+        };
+      }
+    }
+
+    const modCandidates = ALL_BLOCK_MOD_IDS.filter((m) => !usedKeys.has(`block_mod:${m}`));
+    const pickedMod =
+      modCandidates.length > 0 ? randomFrom(modCandidates) : randomFrom(ALL_BLOCK_MOD_IDS);
+    usedKeys.add(`block_mod:${pickedMod}`);
+    return {
+      uid: nextUid('shop'),
+      category: 'block_mod',
+      itemId: pickedMod,
+      rarity: BLOCK_MOD_COPY[pickedMod].rarity,
+    };
+  };
+
+  cards.push(tryPickCard('relic', state.boss !== null));
+  cards.push(tryPickCard('unit_upgrade'));
+  cards.push(
+    tryPickCard(
+      state.consumables.length < MAX_CONSUMABLES && Math.random() < 0.48
+        ? 'consumable'
+        : 'block_mod'
+    )
+  );
+
+  return cards;
+}
+
+export function transitionToShop(
+  state: RunState,
+  earlyCashOut: boolean
+): { nextState: RunState; stageGoldBonus: number } {
+  const baseClearGold = 4;
+  const bossBountyGold = state.boss !== null ? 6 : 0;
+  const earlyBonus = earlyCashOut ? state.turnsRemaining * 2 : 0;
+  const interestStacks = state.blockMods.mod_interest || 0;
+  const interestGold =
+    interestStacks > 0
+      ? Math.min(5 * interestStacks, Math.floor(state.coins / 5) * interestStacks)
+      : 0;
+  const stageGoldBonus = baseClearGold + bossBountyGold + earlyBonus + interestGold;
+
+  const updatedCoins = state.coins + stageGoldBonus;
+  const offerings = generateShopOfferings({ ...state, coins: updatedCoins });
+
+  return {
+    nextState: {
+      ...state,
+      phase: 'SHOP',
+      coins: updatedCoins,
+      shopOfferings: offerings,
+      shopRerollUsedPaid: false,
+      shopRerollUsedAd: false,
+      shopTakeAllUsed: false,
+    },
+    stageGoldBonus,
+  };
+}
+
+export function advanceToNextStage(state: RunState): RunState {
+  const nextStage = state.stage + 1;
+  const nextBoss = pickBossForStage(nextStage, state.boss?.id);
+  const { board, terrain } = populateStageBoard(
+    state.board,
+    nextStage,
+    nextBoss,
+    state.relics.includes('bastion_plate')
+  );
+
+  return {
+    ...state,
+    phase: 'PLAYING',
+    board,
+    terrain,
+    stage: nextStage,
+    boss: nextBoss,
+    stageScore: 0,
+    targetScore: getTargetScore(nextStage),
+    turnsRemaining: DEFAULT_MAX_TURNS,
+    maxTurns: DEFAULT_MAX_TURNS,
+    hand: generateHand(nextStage, state.blockMods.mod_enchant_craft || 0, false),
+    holdUsedThisTurn: false,
+    swapsRemaining: 1,
+    purgedThisTurn: false,
+    comboShieldUsedThisStage: false,
+    stageArcMult: 0,
+    extraTurnsUsedThisStage: false,
+    earlyClearDismissed: false,
+    shopOfferings: [],
+    gameOverReason: null,
+  };
+}
+
+export function claimShopCard(state: RunState, card: ShopCard): RunState {
+  if (card.category === 'relic') {
+    const id = card.itemId as RelicId;
+    if (state.relics.includes(id) || state.relics.length >= MAX_RELICS) {
+      return { ...state, coins: state.coins + 4 };
+    }
+    return { ...state, relics: [...state.relics, id] };
+  }
+
+  if (card.category === 'unit_upgrade') {
+    const id = card.itemId as UnitType;
+    return {
+      ...state,
+      unitLevels: {
+        ...state.unitLevels,
+        [id]: (state.unitLevels[id] || 1) + 1,
+      },
+    };
+  }
+
+  if (card.category === 'consumable') {
+    const id = card.itemId as ConsumableId;
+    if (state.consumables.length >= MAX_CONSUMABLES) {
+      return { ...state, coins: state.coins + 3 };
+    }
+    return { ...state, consumables: [...state.consumables, id] };
+  }
+
+  const modId = card.itemId as BlockModId;
+  return {
+    ...state,
+    blockMods: {
+      ...state.blockMods,
+      [modId]: (state.blockMods[modId] || 0) + 1,
+    },
+  };
+}

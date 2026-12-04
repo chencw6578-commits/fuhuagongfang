@@ -1,0 +1,199 @@
+export type Language = 'en' | 'zh';
+
+export type BlockColor = 'red' | 'blue' | 'green' | 'yellow';
+
+export type TerrainType = 'mult_x2' | 'gold_vein';
+
+export type TileEnchantment = 'bomb' | 'prism' | 'gilded' | 'glass';
+
+export type UnitType = 'flank' | 'pulse' | 'ram' | 'blast';
+
+export type Direction = 'up' | 'right' | 'down' | 'left';
+
+export type BlightKind = 'spore' | 'hive' | 'thorn';
+
+export type Faction = 'unit' | 'blight';
+
+export type BossId =
+  | 'blight_matriarch'
+  | 'thorn_carapace'
+  | 'plague_wind'
+  | 'shield_breaker';
+
+export interface BossState {
+  id: BossId;
+}
+
+export interface Cell {
+  id: string;
+  faction: Faction;
+  color: BlockColor;
+  // Friendly tactical unit fields
+  unitType?: UnitType;
+  shieldHp?: number;
+  maxShield?: number;
+  direction?: Direction;
+  enchant?: TileEnchantment;
+  // Enemy Blight fields
+  blightKind?: BlightKind;
+  hp?: number;
+  maxHp?: number;
+}
+
+export type Board = (Cell | null)[][];
+export type TerrainGrid = (TerrainType | null)[][];
+
+export interface Coord {
+  r: number;
+  c: number;
+}
+
+export interface HandTile {
+  uid: string;
+  unitType: UnitType;
+  color: BlockColor;
+  direction: Direction;
+  enchant?: TileEnchantment;
+  placed: boolean;
+}
+
+export type RelicId =
+  | 'wall_anchor'
+  | 'twin_resonance'
+  | 'last_stand'
+  | 'combo_shield'
+  | 'midas_touch'
+  | 'cross_bomb'
+  | 'bastion_plate'
+  | 'cobalt_prism'
+  | 'solar_echo';
+
+export type ConsumableId = 'extra_swap' | 'single_bomb' | 'reroll_hand';
+
+export type BlockModId =
+  | 'mod_flank_power'
+  | 'mod_pulse_power'
+  | 'mod_blast_power'
+  | 'mod_ram_power'
+  | 'mod_interest'
+  | 'mod_enchant_craft';
+
+export type ShopCategory = 'relic' | 'unit_upgrade' | 'consumable' | 'block_mod';
+
+export interface ShopCard {
+  uid: string;
+  category: ShopCategory;
+  itemId: RelicId | UnitType | ConsumableId | BlockModId;
+  rarity: 'common' | 'rare' | 'epic';
+}
+
+export type GamePhase = 'TITLE' | 'PLAYING' | 'SHOP' | 'GAME_OVER';
+
+export interface ScoreStep {
+  id: string;
+  labelEn: string;
+  labelZh: string;
+  valueText: string;
+  runningBase: number;
+  runningMult: number;
+  accentColor: string;
+  relicId?: RelicId;
+  unitType?: UnitType;
+  isFinal?: boolean;
+}
+
+export interface FloatingCallout {
+  id: string;
+  xPct: number;
+  yPct: number;
+  baseText: string;
+  multText?: string;
+  subText?: string;
+  accentColor: string;
+}
+
+export interface ClearFeedback {
+  purgedCoords: Coord[];
+  damagedCoords: Coord[];
+  purgedColors: Record<string, BlockColor>;
+  triggeredRelics: RelicId[];
+  unitType: UnitType | 'swap';
+  baseScore: number;
+  multiplier: number;
+  totalPoints: number;
+  goldEarned: number;
+  purgedCount: number;
+  hivesDestroyed: number;
+  wallCrushCount: number;
+  fullPurgeTriggered: boolean;
+  crossBombCoords: Coord[];
+  enchantBombCoords: Coord[];
+  scoreSteps: ScoreStep[];
+}
+
+export interface ClearPreviewEvaluation {
+  targetCoords: Coord[];
+  killCoords: Coord[];
+  damageCoords: Coord[];
+  pushArrowCoords: Coord[];
+  willTriggerRelics: RelicId[];
+  willTriggerEnchants: TileEnchantment[];
+  estimatedBase: number;
+  estimatedMult: number;
+  estimatedPoints: number;
+  estimatedGold: number;
+  willTriggerBoostTile: boolean;
+  willTriggerGoldVein: boolean;
+  wallCrushCount: number;
+}
+
+export interface TurnEndSummary {
+  infectedCoords: Coord[];
+  blockedCoords: Coord[];
+  gravityShifted: boolean;
+  overloadTriggered: boolean;
+  blightCountAfter: number;
+}
+
+export interface RunState {
+  phase: GamePhase;
+  board: Board;
+  terrain: TerrainGrid;
+  hand: HandTile[];
+  heldTile: HandTile | null;
+  holdUsedThisTurn: boolean;
+  swapsRemaining: number;
+  stage: number;
+  boss: BossState | null;
+  stageScore: number;
+  totalScore: number;
+  targetScore: number;
+  turnsRemaining: number;
+  maxTurns: number;
+  coins: number;
+  combo: number;
+  purgedThisTurn: boolean;
+  relics: RelicId[];
+  consumables: ConsumableId[];
+  blockMods: Record<BlockModId, number>;
+  unitLevels: Record<UnitType, number>;
+  comboShieldUsedThisStage: boolean;
+  purgeCounter: number;
+  stageArcMult: number;
+  reviveUsed: boolean;
+  extraTurnsUsedThisStage: boolean;
+  shopOfferings: ShopCard[];
+  shopRerollUsedPaid: boolean;
+  shopRerollUsedAd: boolean;
+  shopTakeAllUsed: boolean;
+  earlyClearDismissed: boolean;
+  gameOverReason: 'no_moves' | 'out_of_turns' | 'blight_overload' | null;
+}
+
+export interface PersistentStats {
+  bestScore: number;
+  bestStage: number;
+  runsPlayed: number;
+  muted: boolean;
+  language: Language;
+}

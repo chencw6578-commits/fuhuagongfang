@@ -1,0 +1,82 @@
+import { ALL_UNIT_TYPES } from '../game/catalog';
+import { PersistentStats, RunState } from '../game/types';
+
+const RUN_STORAGE_KEY = 'block_rogue_siege_run_v3';
+const STATS_STORAGE_KEY = 'block_rogue_stats_v1';
+
+export const DEFAULT_STATS: PersistentStats = {
+  bestScore: 0,
+  bestStage: 1,
+  runsPlayed: 0,
+  muted: false,
+  language: 'en',
+};
+
+export function saveRunState(state: RunState): void {
+  try {
+    if (state.phase === 'TITLE' || state.phase === 'GAME_OVER') {
+      localStorage.removeItem(RUN_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(RUN_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadRunState(): RunState | null {
+  try {
+    const raw = localStorage.getItem(RUN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as RunState;
+    if (!parsed || !Array.isArray(parsed.board) || parsed.board.length !== 7) {
+      return null;
+    }
+    if (parsed.phase !== 'PLAYING' && parsed.phase !== 'SHOP') {
+      return null;
+    }
+    if (!Array.isArray(parsed.terrain) || parsed.terrain.length !== 7) {
+      parsed.terrain = Array.from({ length: 7 }, () => Array.from({ length: 7 }, () => null));
+    }
+    if (parsed.heldTile === undefined) parsed.heldTile = null;
+    if (parsed.holdUsedThisTurn === undefined) parsed.holdUsedThisTurn = false;
+    if (parsed.swapsRemaining === undefined) parsed.swapsRemaining = 1;
+    if (parsed.boss === undefined) parsed.boss = null;
+    if (!parsed.unitLevels) {
+      parsed.unitLevels = { flank: 1, pulse: 1, ram: 1, blast: 1 };
+    } else {
+      for (const id of ALL_UNIT_TYPES) {
+        if (!parsed.unitLevels[id]) parsed.unitLevels[id] = 1;
+      }
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearRunState(): void {
+  try {
+    localStorage.removeItem(RUN_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadStats(): PersistentStats {
+  try {
+    const raw = localStorage.getItem(STATS_STORAGE_KEY);
+    if (!raw) return DEFAULT_STATS;
+    return { ...DEFAULT_STATS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_STATS;
+  }
+}
+
+export function saveStats(stats: PersistentStats): void {
+  try {
+    localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
+  } catch {
+    // Ignore
+  }
+}
