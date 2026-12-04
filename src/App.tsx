@@ -53,6 +53,7 @@ import {
   generateHand,
   generateShopOfferings,
   getNextTurnThreatCoords,
+  getUnitStats,
   hasAnyValidMove,
   MAX_CONSUMABLES,
   MAX_RELICS,
@@ -566,6 +567,13 @@ export default function App() {
         placedTile.unitType === 'ram'
           ? computeRamStep(preBoard, r, c, placedTile.direction, hasSolarEcho)
           : undefined;
+      // Display-only crush damage (mirrors engine formula: crushDmg + prism + solar echo)
+      const crushDamage =
+        placedTile.unitType === 'ram'
+          ? getUnitStats('ram', stateForPlace.unitLevels.ram || 1).crushDmg +
+            (placedTile.enchant === 'prism' ? 1 : 0) +
+            (hasSolarEcho ? 1 : 0)
+          : undefined;
 
       const result = applyPlaceTile(stateForPlace, tileUid, r, c);
       if (!result) {
@@ -598,6 +606,7 @@ export default function App() {
         postBoard: nextState.board,
         flankBeams,
         ramStep,
+        crushDamage,
         killCoords: feedback?.purgedCoords ?? [],
         damageCoords: feedback?.damagedCoords ?? [],
         blastCenters,

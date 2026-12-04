@@ -35,16 +35,18 @@ export const UnitSilhouetteSvg: React.FC<UnitSilhouetteProps> = ({
   return (
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
       {enchantStroke && (
-        <circle
-          cx="32"
-          cy="32"
-          r="28"
+        <g
           fill="none"
           stroke={enchantStroke}
-          strokeWidth="2"
-          strokeDasharray="6 4"
-          opacity="0.85"
-        />
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          opacity="0.9"
+        >
+          <path d="M6 16 v-6 h6" />
+          <path d="M48 10 h6 v6" />
+          <path d="M54 48 v6 h-6" />
+          <path d="M16 54 h-6 v-6" />
+        </g>
       )}
 
       {unitType === 'ram' && (
@@ -69,8 +71,6 @@ export const UnitSilhouetteSvg: React.FC<UnitSilhouetteProps> = ({
 
       {unitType === 'flank' && (
         <g>
-          {/* Outer perimeter guard aura */}
-          <circle cx="32" cy="32" r="23" fill="none" stroke="#22C55E" strokeWidth="2" strokeDasharray="16 5" opacity="0.8" />
           {/* Armored tripod legs */}
           <path d="M32 12 L27 24 L37 24 Z" fill="#14532D" stroke="#86EFAC" strokeWidth="1.2" />
           <path d="M14 44 L26 36 L22 46 Z" fill="#14532D" stroke="#86EFAC" strokeWidth="1.2" />
@@ -91,14 +91,14 @@ export const UnitSilhouetteSvg: React.FC<UnitSilhouetteProps> = ({
 
       {unitType === 'pulse' && (
         <g>
-          {/* Expanding pulse field rings */}
-          <circle cx="32" cy="34" r="22" fill="none" stroke="#38BDF8" strokeWidth="1.5" opacity="0.45" />
-          <circle cx="32" cy="34" r="16" fill="none" stroke="#7DD3FC" strokeWidth="2" opacity="0.7" />
           {/* Stabilizer fins */}
           <path d="M15 44 L23 30 L27 46 Z" fill="#0369A1" stroke="#082F49" strokeWidth="1.8" />
           <path d="M49 44 L41 30 L37 46 Z" fill="#0369A1" stroke="#082F49" strokeWidth="1.8" />
           {/* Pylon tower body */}
           <path d="M25 48 L28 18 L36 18 L39 48 Z" fill="#0284C7" stroke="#082F49" strokeWidth="2" />
+          {/* Tight emitter rings hugging the top sphere (no full-cell halo) */}
+          <circle cx="32" cy="18" r="10" fill="none" stroke="#7DD3FC" strokeWidth="1.4" opacity="0.65" />
+          <circle cx="32" cy="18" r="13" fill="none" stroke="#38BDF8" strokeWidth="1" opacity="0.35" />
           {/* Top arc emitter sphere */}
           <circle cx="32" cy="18" r="7" fill="#38BDF8" stroke="#082F49" strokeWidth="2" />
           <circle cx="32" cy="18" r="3.2" fill="#F0F9FF" />

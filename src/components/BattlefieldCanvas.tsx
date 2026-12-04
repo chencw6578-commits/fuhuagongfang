@@ -37,6 +37,7 @@ export interface CombatAnimPayload {
   postBoard: Board;
   flankBeams: Array<{ from: Coord; to: Coord }>;
   ramStep?: RamVisualStep;
+  crushDamage?: number;
   killCoords: Coord[];
   damageCoords: Coord[];
   blastCenters: Coord[];
@@ -107,6 +108,7 @@ interface CanvasFloatText {
   color: string;
   createdAt: number;
   durationMs: number;
+  small?: boolean;
 }
 
 type AnimMachinePhase = 'IDLE' | 'ACTION' | 'SETTLE' | 'SPREAD';
@@ -124,6 +126,10 @@ interface ActiveSequence {
   spreadSources: Array<{ from: Coord; to: Coord }>;
   particlesSpawned: boolean;
   spreadParticlesSpawned: boolean;
+  // One-shot visual cues for the Ram Titan push / wall-crush split animation
+  crushFxTriggered: boolean;
+  pushDustTriggered: boolean;
+  crushNumbersSpawned: boolean;
 }
 
 interface SwipeAimState {
@@ -186,6 +192,10 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - cl, 3);
 }
 
+function clamp01(t: number): number {
+  return Math.max(0, Math.min(1, t));
+}
+
 function easeInOutCubic(t: number): number {
   const cl = Math.max(0, Math.min(1, t));
   return cl < 0.5 ? 4 * cl * cl * cl : 1 - Math.pow(-2 * cl + 2, 3) / 2;
@@ -196,6 +206,29 @@ function easeOutBack(t: number): number {
   const c1 = 1.70158;
   const c3 = c1 + 1;
   return 1 + c3 * Math.pow(cl - 1, 3) + c1 * Math.pow(cl - 1, 2);
+}
+
+// Deterministic per-cell pseudo random (stable across frames)
+function hashRand(r: number, c: number, salt = 0): number {
+  const v = Math.sin(r * 127.1 + c * 311.7 + salt * 74.7) * 43758.5453;
+  return v - Math.floor(v);
+}
+
+// Ram Titan hydraulic thrust curve for a clean PUSH: pull back -> lunge -> hold -> retract
+function ramPushThrust(t: number): number {
+  if (t < 0.14) return -0.4 * easeOutCubic(t / 0.14);
+  if (t < 0.4) return -0.4 + 1.4 * easeOutCubic((t - 0.14) / 0.26);
+  if (t < 0.72) return 1;
+  return 1 - easeInOutCubic((t - 0.72) / 0.28);
+}
+
+// Ram Titan thrust curve for a blocked WALL CRUSH: lunge -> impact recoil -> settle
+function ramCrushThrust(t: number): number {
+  if (t < 0.3) return easeOutCubic(t / 0.3);
+  if (t < 0.42) return 1;
+  if (t < 0.58) return 1 - 0.45 * Math.sin(((t - 0.42) / 0.16) * Math.PI);
+  if (t < 0.82) return 0.55 + 0.06 * Math.sin(t * 42);
+  return 0.55 * (1 - easeInOutCubic((t - 0.82) / 0.18));
 }
 
 function getCellCenter(geom: BoardGeometry, r: number, c: number): { x: number; y: number } {
@@ -549,7 +582,11 @@ function drawLayer2BlightAndThreats(
 
   const infectedKeySet = new Set(infectedCoords.map((pt) => `${pt.r},${pt.c}`));
 
-  // 1. Dark purple/obsidian corruption stain + organic hyphae seepage beneath blight tiles
+  // Collect currently visible blight cells (respecting spread fade-in staging)
+  const blightVisible: boolean[][] = Array.from({ length: GRID_SIZE }, () =>
+    Array.from({ length: GRID_SIZE }, () => false)
+  );
+  const stainAlphaMap = new Map<string, number>();
   for (let r = 0; r < GRID_SIZE; r += 1) {
     for (let c = 0; c < GRID_SIZE; c += 1) {
       const cell = renderBoard[r]?.[c];
@@ -561,36 +598,175 @@ function drawLayer2BlightAndThreats(
         animPhase === 'SPREAD' && infectedKeySet.has(`${r},${c}`)
           ? Math.min(1, (spreadProgress - 0.65) / 0.35)
           : 1;
-      const { x, y } = getCellTopLeft(geom, r, c);
+      blightVisible[r][c] = true;
+      stainAlphaMap.set(`${r},${c}`, stainAlpha);
+    }
+  }
+
+  const isBlightAt = (r: number, c: number): boolean =>
+    r >= 0 && r < GRID_SIZE && c >= 0 && c < GRID_SIZE && blightVisible[r][c];
+
+  // 1A. Connected necrotic erosion mass: per-cell organic blobs fused into one
+  // contiguous zone via center-to-center capsules toward blight neighbors.
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (!blightVisible[r][c]) continue;
+      const stainAlpha = stainAlphaMap.get(`${r},${c}`) || 1;
       const { x: cx, y: cy } = getCellCenter(geom, r, c);
 
       ctx.save();
       ctx.globalAlpha = stainAlpha;
-      // Deep necrotic violet ground patch
-      const grad = ctx.createRadialGradient(cx, cy, cellSize * 0.08, cx, cy, cellSize * 0.6);
-      grad.addColorStop(0, 'rgba(88, 28, 135, 0.72)');
-      grad.addColorStop(0.65, 'rgba(59, 7, 100, 0.56)');
+
+      // Deep violet ground patch, per-cell jittered radius for organic silhouette
+      const blobR = cellSize * (0.56 + hashRand(r, c, 1) * 0.14);
+      const grad = ctx.createRadialGradient(cx, cy, cellSize * 0.06, cx, cy, blobR);
+      grad.addColorStop(0, 'rgba(76, 29, 149, 0.8)');
+      grad.addColorStop(0.6, 'rgba(59, 7, 100, 0.58)');
       grad.addColorStop(1, 'rgba(30, 10, 54, 0)');
       ctx.fillStyle = grad;
-      ctx.fillRect(x - cellSize * 0.12, y - cellSize * 0.12, cellSize * 1.24, cellSize * 1.24);
+      ctx.beginPath();
+      ctx.arc(cx, cy, blobR, 0, Math.PI * 2);
+      ctx.fill();
 
-      // Creeping hyphae tendrils oozing subtly across borders
-      ctx.strokeStyle = 'rgba(168, 85, 247, 0.34)';
-      ctx.lineWidth = 1.4;
+      // Fuse with right / down blight neighbors so clusters read as one mass
       ctx.lineCap = 'round';
-      const sway = Math.sin(timeSec * 2.2 + r * 1.7 + c * 2.3) * 2.2;
-      for (let i = 0; i < 4; i += 1) {
-        const angle = (i * Math.PI) / 2 + 0.4 + ((r + c) % 2) * 0.25;
-        const reach = cellSize * 0.48;
+      for (const [dr, dc] of [
+        [0, 1],
+        [1, 0],
+      ] as const) {
+        if (!isBlightAt(r + dr, c + dc)) continue;
+        const { x: nx, y: ny } = getCellCenter(geom, r + dr, c + dc);
+        const mx = (cx + nx) / 2 + (hashRand(r, c, 2) - 0.5) * cellSize * 0.14;
+        const my = (cy + ny) / 2 + (hashRand(r, c, 3) - 0.5) * cellSize * 0.14;
+        ctx.strokeStyle = 'rgba(59, 7, 100, 0.52)';
+        ctx.lineWidth = cellSize * 0.62;
         ctx.beginPath();
         ctx.moveTo(cx, cy);
-        ctx.quadraticCurveTo(
-          cx + Math.cos(angle + 0.25) * reach * 0.55 + sway,
-          cy + Math.sin(angle + 0.25) * reach * 0.55,
-          cx + Math.cos(angle) * reach,
-          cy + Math.sin(angle) * reach
-        );
+        ctx.quadraticCurveTo(mx, my, nx, ny);
         ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  // 1B. Interior texture: necrotic pustules & glowing spore glints per cell
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (!blightVisible[r][c]) continue;
+      const stainAlpha = stainAlphaMap.get(`${r},${c}`) || 1;
+      const { x: cx, y: cy } = getCellCenter(geom, r, c);
+
+      ctx.save();
+      ctx.globalAlpha = stainAlpha;
+      for (let i = 0; i < 3; i += 1) {
+        const px = cx + (hashRand(r, c, 10 + i) - 0.5) * cellSize * 0.62;
+        const py = cy + (hashRand(r, c, 20 + i) - 0.5) * cellSize * 0.62;
+        ctx.beginPath();
+        ctx.arc(px, py, cellSize * (0.045 + hashRand(r, c, 30 + i) * 0.035), 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(88, 28, 135, 0.55)';
+        ctx.fill();
+      }
+      const glowX = cx + (hashRand(r, c, 40) - 0.5) * cellSize * 0.5;
+      const glowY = cy + (hashRand(r, c, 41) - 0.5) * cellSize * 0.5;
+      const glint = 0.5 + 0.5 * Math.sin(timeSec * 2.4 + r * 2.7 + c * 1.9);
+      ctx.beginPath();
+      ctx.arc(glowX, glowY, cellSize * 0.05, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(216, 180, 254, ${0.3 + glint * 0.4})`;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // 1C. Mycelium rim + swaying hyphae tendrils only on cluster boundaries,
+  // so the erosion zone grows outward with organic fringed edges.
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (!blightVisible[r][c]) continue;
+      const stainAlpha = stainAlphaMap.get(`${r},${c}`) || 1;
+      const { x, y } = getCellTopLeft(geom, r, c);
+      const half = cellSize / 2;
+      const { x: cx, y: cy } = getCellCenter(geom, r, c);
+
+      ctx.save();
+      ctx.globalAlpha = stainAlpha;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      const edgeSway = Math.sin(timeSec * 1.9 + r * 1.7 + c * 2.3) * 1.8;
+
+      for (const ortho of ORTHO_DIRS) {
+        const dr = ortho.dr;
+        const dc = ortho.dc;
+        if (isBlightAt(r + dr, c + dc)) continue;
+
+        // Wavy rim line along the exposed cell edge
+        const isHorizontal = dc !== 0;
+        const ex = cx + dc * half;
+        const ey = cy + dr * half;
+        ctx.strokeStyle = 'rgba(168, 85, 247, 0.5)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        if (isHorizontal) {
+          const e1x = ex;
+          const e1y = y + cellSize * 0.16;
+          const e2x = ex;
+          const e2y = y + cellSize * 0.84;
+          ctx.moveTo(e1x, e1y);
+          ctx.quadraticCurveTo(
+            ex - dc * cellSize * 0.09 + edgeSway,
+            (e1y + e2y) / 2,
+            e2x,
+            e2y
+          );
+        } else {
+          const e1x = x + cellSize * 0.16;
+          const e1y = ey;
+          const e2x = x + cellSize * 0.84;
+          const e2y = ey;
+          ctx.moveTo(e1x, e1y);
+          ctx.quadraticCurveTo(
+            (e1x + e2x) / 2,
+            ey - dr * cellSize * 0.09 + edgeSway,
+            e2x,
+            e2y
+          );
+        }
+        ctx.stroke();
+
+        // Two creeping hyphae tendrils reaching past the boundary edge
+        for (let i = 0; i < 2; i += 1) {
+          const lane = i === 0 ? -0.26 : 0.26;
+          const reach = cellSize * (0.3 + hashRand(r * 4 + i, c, 50) * 0.18);
+          const sway2 = Math.sin(timeSec * 2.6 + i * 2.1 + r + c) * cellSize * 0.07;
+          let sx: number;
+          let sy: number;
+          let tipX: number;
+          let tipY: number;
+          if (isHorizontal) {
+            sx = ex + dc * cellSize * 0.04;
+            sy = cy + lane * cellSize;
+            tipX = ex + dc * reach;
+            tipY = sy + sway2 + (hashRand(r, c, 60 + i) - 0.5) * cellSize * 0.16;
+          } else {
+            sx = cx + lane * cellSize;
+            sy = ey + dr * cellSize * 0.04;
+            tipX = sx + sway2 + (hashRand(r, c, 60 + i) - 0.5) * cellSize * 0.16;
+            tipY = ey + dr * reach;
+          }
+          const midX = (sx + tipX) / 2 + (isHorizontal ? 0 : sway2 * 0.6);
+          const midY = (sy + tipY) / 2 + (isHorizontal ? sway2 * 0.6 : 0);
+          ctx.strokeStyle = 'rgba(147, 51, 234, 0.42)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.quadraticCurveTo(midX, midY, tipX, tipY);
+          ctx.stroke();
+          // Glowing tip bulb
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, 1.7, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(240, 171, 252, 0.75)';
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
@@ -703,35 +879,85 @@ function drawLayer2BlightAndThreats(
 }
 
 // =========================================================================
-// LAYER 3: ROW-SORTED ENTITIES WITH DISTINCT SILHOUETTES & SHIELD RINGS
+// LAYER 3: ROW-SORTED ENTITIES WITH DISTINCT SILHOUETTES (NO RING BADGES)
 // =========================================================================
-function drawShieldSegments(
+// Shield is shown as compact armor pips docked under the machine instead of a
+// uniform ring halo, so units no longer read as "one circular badge per cell".
+function drawShieldPips(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
-  radius: number,
+  cellSize: number,
   shieldHp: number,
   maxShield: number,
-  ringColor: string
+  tint: string
 ) {
   const total = Math.max(1, maxShield);
-  const gap = 0.24;
-  const arcSpan = (Math.PI * 2) / total;
+  if (total <= 0) return;
+  const pipW = cellSize * 0.17;
+  const pipH = cellSize * 0.08;
+  const gap = cellSize * 0.06;
+  const totalW = total * pipW + (total - 1) * gap;
+  const baseY = cy + cellSize * 0.42;
   for (let i = 0; i < total; i += 1) {
-    const startA = -Math.PI / 2 + i * arcSpan + gap / 2;
-    const endA = -Math.PI / 2 + (i + 1) * arcSpan - gap / 2;
+    const px = cx - totalW / 2 + i * (pipW + gap);
     ctx.beginPath();
-    ctx.arc(cx, cy, radius, startA, endA);
+    ctx.moveTo(px, baseY);
+    ctx.lineTo(px + pipW, baseY);
+    ctx.lineTo(px + pipW - pipH * 0.42, baseY + pipH);
+    ctx.lineTo(px + pipH * 0.42, baseY + pipH);
+    ctx.closePath();
     if (i < shieldHp) {
-      ctx.strokeStyle = ringColor;
-      ctx.lineWidth = 2.8;
+      ctx.fillStyle = tint;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(9, 13, 22, 0.85)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      // Top glint for intact armor
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.fillRect(px + pipW * 0.18, baseY + 1, pipW * 0.42, 1.4);
     } else {
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
-      ctx.lineWidth = 1.6;
+      ctx.fillStyle = 'rgba(71, 85, 105, 0.42)';
+      ctx.fill();
     }
-    ctx.lineCap = 'round';
-    ctx.stroke();
   }
+}
+
+// Enchantment shown as glowing corner brackets hugging the tile edges
+function drawEnchantBrackets(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  color: string,
+  timeSec: number
+) {
+  const len = size * 0.16;
+  const inset = 2.5;
+  const x1 = x + inset;
+  const y1 = y + inset;
+  const x2 = x + size - inset;
+  const y2 = y + size - inset;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  ctx.globalAlpha = 0.75 + 0.25 * Math.sin(timeSec * 3.2);
+  ctx.beginPath();
+  ctx.moveTo(x1, y1 + len);
+  ctx.lineTo(x1, y1);
+  ctx.lineTo(x1 + len, y1);
+  ctx.moveTo(x2 - len, y1);
+  ctx.lineTo(x2, y1);
+  ctx.lineTo(x2, y1 + len);
+  ctx.moveTo(x2, y2 - len);
+  ctx.lineTo(x2, y2);
+  ctx.lineTo(x2 - len, y2);
+  ctx.moveTo(x1 + len, y2);
+  ctx.lineTo(x1, y2);
+  ctx.lineTo(x1, y2 - len);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawUnitSilhouette(
@@ -758,28 +984,10 @@ function drawUnitSilhouette(
   ctx.fillStyle = 'rgba(5, 8, 15, 0.58)';
   ctx.fill();
 
-  // Enchantment ring integrated at base
+  // Enchantment corner brackets instead of a dashed ring halo
   const enchColor = getEnchantAccent(enchant);
   if (enchColor) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, s * 0.45, 0, Math.PI * 2);
-    ctx.strokeStyle = enchColor;
-    ctx.lineWidth = 1.6;
-    ctx.setLineDash([4, 3]);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Outer shield segments (for persistent units)
-  if (unitType !== 'blast') {
-    const shieldTint =
-      unitType === 'ram'
-        ? '#FDE047'
-        : unitType === 'flank'
-        ? '#4ADE80'
-        : '#38BDF8';
-    drawShieldSegments(ctx, cx, cy, s * 0.43, shieldHp, maxShield, shieldTint);
+    drawEnchantBrackets(ctx, cx - cellSize / 2, cy - cellSize / 2, cellSize, enchColor, timeSec);
   }
 
   if (unitType === 'ram') {
@@ -788,61 +996,123 @@ function drawUnitSilhouette(
     ctx.translate(cx, cy);
     ctx.rotate(DIR_ANGLES[direction]);
 
-    // Treads
-    ctx.fillStyle = '#1E293B';
-    ctx.strokeStyle = '#FACC15';
-    ctx.lineWidth = 1.3;
-    roundRectPath(ctx, -s * 0.33, -s * 0.31, s * 0.46, s * 0.13, 2);
-    ctx.fill();
-    ctx.stroke();
-    roundRectPath(ctx, -s * 0.33, s * 0.18, s * 0.46, s * 0.13, 2);
-    ctx.fill();
-    ctx.stroke();
+    const lunge = thrustOffset * s * 0.3;
+    // Conveyor-style tread roll: links advance exactly one spacing then wrap
+    const treadShift = (timeSec * (s * 0.06) * (1 + Math.abs(thrustOffset) * 2)) % (s * 0.1);
 
-    // Armored hull
+    // Heavy full-length treads with animated track links
+    const drawTread = (ty: number) => {
+      ctx.fillStyle = '#131B2A';
+      ctx.strokeStyle = '#CA8A04';
+      ctx.lineWidth = 1.4;
+      roundRectPath(ctx, -s * 0.36, ty, s * 0.62, s * 0.15, s * 0.06);
+      ctx.fill();
+      ctx.stroke();
+
+      // Rolling track links (conveyor shift, speeds up while lunging)
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.75)';
+      ctx.lineWidth = 1.2;
+      for (let i = 0; i < 7; i += 1) {
+        const lx = -s * 0.35 + i * s * 0.1 + treadShift;
+        if (lx < -s * 0.35 || lx > s * 0.24) continue;
+        ctx.beginPath();
+        ctx.moveTo(lx, ty + s * 0.02);
+        ctx.lineTo(lx, ty + s * 0.13);
+        ctx.stroke();
+      }
+
+      // Road wheels
+      ctx.fillStyle = '#334155';
+      for (let i = 0; i < 3; i += 1) {
+        ctx.beginPath();
+        ctx.arc(-s * 0.24 + i * s * 0.22, ty + s * 0.075, s * 0.038, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+    drawTread(-s * 0.34);
+    drawTread(s * 0.19);
+
+    // Armored hull with sloped front glacis
     ctx.fillStyle = '#EAB308';
     ctx.strokeStyle = '#422006';
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.3, -s * 0.2);
-    ctx.lineTo(s * 0.1, -s * 0.2);
-    ctx.lineTo(s * 0.18, -s * 0.13);
-    ctx.lineTo(s * 0.18, s * 0.13);
-    ctx.lineTo(s * 0.1, s * 0.2);
-    ctx.lineTo(-s * 0.3, s * 0.2);
+    ctx.moveTo(-s * 0.32, -s * 0.22);
+    ctx.lineTo(s * 0.06, -s * 0.22);
+    ctx.lineTo(s * 0.2, -s * 0.14);
+    ctx.lineTo(s * 0.2, s * 0.14);
+    ctx.lineTo(s * 0.06, s * 0.22);
+    ctx.lineTo(-s * 0.32, s * 0.22);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Cabin hatch + forward arrow
+    // Hull warning stripe
+    ctx.fillStyle = 'rgba(30, 12, 2, 0.55)';
+    ctx.fillRect(-s * 0.28, -s * 0.05, s * 0.44, s * 0.1);
+    ctx.fillStyle = '#FDE047';
+    for (let i = 0; i < 3; i += 1) {
+      ctx.beginPath();
+      const bx = -s * 0.26 + i * s * 0.16;
+      ctx.moveTo(bx, s * 0.05);
+      ctx.lineTo(bx + s * 0.06, -s * 0.05);
+      ctx.lineTo(bx + s * 0.09, -s * 0.05);
+      ctx.lineTo(bx + s * 0.03, s * 0.05);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Cabin hatch + forward chevron
     ctx.fillStyle = '#FEF08A';
-    roundRectPath(ctx, -s * 0.22, -s * 0.12, s * 0.24, s * 0.24, 2);
+    roundRectPath(ctx, -s * 0.24, -s * 0.15, s * 0.24, s * 0.3, 2.5);
     ctx.fill();
     ctx.strokeStyle = '#713F12';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.14, -s * 0.06);
-    ctx.lineTo(-s * 0.04, 0);
-    ctx.lineTo(-s * 0.14, s * 0.06);
+    ctx.moveTo(-s * 0.17, -s * 0.05);
+    ctx.lineTo(-s * 0.06, 0);
+    ctx.lineTo(-s * 0.17, s * 0.05);
     ctx.stroke();
 
-    // Hydraulic piston + curved heavy bulldozer blade (lunges with thrustOffset!)
-    const lunge = thrustOffset * s * 0.28;
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillRect(s * 0.15, -s * 0.14, s * 0.11 + lunge, s * 0.07);
-    ctx.fillRect(s * 0.15, s * 0.07, s * 0.11 + lunge, s * 0.07);
+    // Exhaust stack with idle smoke puff hint
+    ctx.fillStyle = '#54636F';
+    roundRectPath(ctx, -s * 0.34, -s * 0.1, s * 0.08, s * 0.09, 1.5);
+    ctx.fill();
 
+    // Hydraulic pistons extending with the blade
+    ctx.fillStyle = '#94A3B8';
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 0.8;
+    ctx.fillRect(s * 0.18, -s * 0.16, s * 0.1 + lunge, s * 0.07);
+    ctx.fillRect(s * 0.18, s * 0.09, s * 0.1 + lunge, s * 0.07);
+
+    // Heavy curved dozer blade with cutting teeth (lunges with thrustOffset!)
     ctx.fillStyle = '#FDE047';
     ctx.strokeStyle = '#422006';
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(s * 0.24 + lunge, -s * 0.33);
-    ctx.quadraticCurveTo(s * 0.39 + lunge, 0, s * 0.24 + lunge, s * 0.33);
-    ctx.lineTo(s * 0.33 + lunge, s * 0.3);
-    ctx.quadraticCurveTo(s * 0.46 + lunge, 0, s * 0.33 + lunge, -s * 0.3);
+    ctx.moveTo(s * 0.26 + lunge, -s * 0.36);
+    ctx.quadraticCurveTo(s * 0.44 + lunge, 0, s * 0.26 + lunge, s * 0.36);
+    ctx.lineTo(s * 0.36 + lunge, s * 0.33);
+    ctx.quadraticCurveTo(s * 0.52 + lunge, 0, s * 0.36 + lunge, -s * 0.33);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+
+    // Blade cutting teeth
+    ctx.fillStyle = '#F8FAFC';
+    ctx.strokeStyle = '#422006';
+    ctx.lineWidth = 0.9;
+    for (let i = -1; i <= 1; i += 1) {
+      const ty = i * s * 0.2;
+      ctx.beginPath();
+      ctx.moveTo(s * 0.44 + lunge, ty - s * 0.045);
+      ctx.lineTo(s * 0.54 + lunge, ty);
+      ctx.lineTo(s * 0.44 + lunge, ty + s * 0.045);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
 
     ctx.restore();
   } else if (unitType === 'flank') {
@@ -1008,6 +1278,17 @@ function drawUnitSilhouette(
     ctx.fill();
 
     ctx.restore();
+  }
+
+  // Docked armor pips under the chassis (replaces the old circular shield ring)
+  if (unitType !== 'blast') {
+    const shieldTint =
+      unitType === 'ram'
+        ? '#FDE047'
+        : unitType === 'flank'
+        ? '#4ADE80'
+        : '#38BDF8';
+    drawShieldPips(ctx, cx, cy, cellSize, shieldHp, maxShield, shieldTint);
   }
 
   ctx.restore();
@@ -1233,6 +1514,10 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
     const swipeAimRef = useRef<SwipeAimState | null>(null);
     const swipePreviewDirRef = useRef<Direction | null>(null);
     const reducedMotionRef = useRef<boolean>(false);
+    // Micro board shake used by the Ram Titan wall-crush impact beat
+    const boardShakeRef = useRef<{ amp: number; durationMs: number; startedAt: number } | null>(
+      null
+    );
 
     useEffect(() => {
       if (typeof window !== 'undefined' && window.matchMedia) {
@@ -1274,6 +1559,50 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
       }
     };
 
+    const spawnSparkBurst = (x: number, y: number) => {
+      if (reducedMotionRef.current) return;
+      // Hot metallic wall-crush sparks: fast, bright, short lived
+      const palette = ['#FDE047', '#F97316', '#FFF7ED', '#FACC15', '#FB923C'];
+      for (let i = 0; i < 20; i += 1) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 130 + Math.random() * 190;
+        particlesRef.current.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 60,
+          radius: 1.4 + Math.random() * 2,
+          color: palette[i % palette.length],
+          alpha: 1,
+          life: 0,
+          maxLife: 0.22 + Math.random() * 0.2,
+          gravity: 340,
+        });
+      }
+    };
+
+    const spawnSlideDust = (x: number, y: number) => {
+      if (reducedMotionRef.current) return;
+      // Soft debris puffs kicked up when a pushed target lands on its target cell
+      const palette = ['#94A3B8', '#CBD5E1', '#64748B'];
+      for (let i = 0; i < 7; i += 1) {
+        const angle = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.6;
+        const speed = 40 + Math.random() * 70;
+        particlesRef.current.push({
+          x: x + (Math.random() - 0.5) * 14,
+          y: y + 8,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          radius: 1.8 + Math.random() * 2.2,
+          color: palette[i % palette.length],
+          alpha: 0.9,
+          life: 0,
+          maxLife: 0.3 + Math.random() * 0.18,
+          gravity: 260,
+        });
+      }
+    };
+
     const clientToGridCoord = (clientX: number, clientY: number, isTouch: boolean): Coord | null => {
       const canvas = canvasRef.current;
       if (!canvas) return null;
@@ -1312,16 +1641,26 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           ? findSpreadSources(payload.postBoard, payload.turnEndSummary.infectedCoords)
           : [];
 
+        // Per-unit ACTION timing: the Ram Titan gets a longer window so the
+        // "push slide" and the "wall crush impact" read as two distinct beats,
+        // decoupled from the (instant) logic settlement.
+        const isRam = payload.unitType === 'ram';
+        const actionMs = isRam ? (payload.ramStep?.hasCrush ? 540 : 480) : 260;
+        const settleMs = isRam ? 220 : 190;
+
         activeSeqRef.current = {
           kind: 'combat',
           startTime: now,
-          actionMs: 240,
-          settleMs: 190,
+          actionMs,
+          settleMs,
           spreadMs: hasSpread ? 380 : 0,
           payload,
           spreadSources,
           particlesSpawned: false,
           spreadParticlesSpawned: false,
+          crushFxTriggered: false,
+          pushDustTriggered: false,
+          crushNumbersSpawned: false,
         };
       },
       playSpreadSequence: (preBoard: Board, postBoard: Board, summary: TurnEndSummary) => {
@@ -1339,6 +1678,9 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           spreadSources,
           particlesSpawned: true,
           spreadParticlesSpawned: false,
+          crushFxTriggered: true,
+          pushDustTriggered: true,
+          crushNumbersSpawned: true,
         };
       },
       burstCells: spawnBurstParticles,
@@ -1421,6 +1763,19 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, geom.size, geom.size);
 
+        // Micro board shake (Ram Titan wall-crush impact) applied to all layers
+        const shakeState = boardShakeRef.current;
+        if (shakeState) {
+          const shakeElapsed = now - shakeState.startedAt;
+          if (shakeElapsed >= shakeState.durationMs) {
+            boardShakeRef.current = null;
+          } else {
+            const decay = 1 - shakeElapsed / shakeState.durationMs;
+            const amp = shakeState.amp * 3.4 * decay;
+            ctx.translate(Math.sin(shakeElapsed * 0.11) * amp, Math.cos(shakeElapsed * 0.14) * amp * 0.55);
+          }
+        }
+
         const p = propsRef.current;
         const seq = activeSeqRef.current;
 
@@ -1444,6 +1799,35 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
               animPhase = 'ACTION';
               actionProgress = elapsed / seq.actionMs;
               renderBoard = seq.payload.preBoard;
+
+              // Ram Titan one-shot beats, decoupled from the instant logic settlement:
+              // - PUSH: dust puffs when the sliding target lands on its target cell
+              // - WALL CRUSH: hot sparks + board micro shake at the impact instant
+              if (seq.payload.unitType === 'ram' && seq.payload.ramStep && seq.payload.direction) {
+                const delta = DIR_DELTAS[seq.payload.direction];
+                if (seq.payload.ramStep.hasCrush && !seq.crushFxTriggered && actionProgress >= 0.42) {
+                  seq.crushFxTriggered = true;
+                  const chain = seq.payload.ramStep.crushPoints;
+                  const last = chain[chain.length - 1];
+                  if (last) {
+                    const cp = getCellCenter(geom, last.r, last.c);
+                    spawnSparkBurst(cp.x + delta.dc * geom.cellSize * 0.46, cp.y + delta.dr * geom.cellSize * 0.46);
+                  }
+                  boardShakeRef.current = { amp: 1, durationMs: 210, startedAt: now };
+                }
+                if (
+                  !seq.payload.ramStep.hasCrush &&
+                  seq.payload.ramStep.pushed.length > 0 &&
+                  !seq.pushDustTriggered &&
+                  actionProgress >= 0.88
+                ) {
+                  seq.pushDustTriggered = true;
+                  for (const moved of seq.payload.ramStep.pushed) {
+                    const dest = getCellCenter(geom, moved.to.r, moved.to.c);
+                    spawnSlideDust(dest.x, dest.y);
+                  }
+                }
+              }
             } else if (elapsed < seq.actionMs + seq.settleMs) {
               animPhase = 'SETTLE';
               settleProgress = (elapsed - seq.actionMs) / seq.settleMs;
@@ -1492,6 +1876,30 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
                       : '#38BDF8',
                     createdAt: now,
                     durationMs: 920,
+                  });
+                }
+              }
+
+              // Wall-crush damage numbers over surviving crushed Blight cells
+              if (
+                seq.payload.unitType === 'ram' &&
+                seq.payload.ramStep?.hasCrush &&
+                seq.payload.crushDamage &&
+                !seq.crushNumbersSpawned
+              ) {
+                seq.crushNumbersSpawned = true;
+                for (const d of seq.payload.damageCoords) {
+                  const cell = seq.payload.preBoard[d.r]?.[d.c];
+                  if (cell?.faction !== 'blight') continue;
+                  const dc2 = getCellCenter(geom, d.r, d.c);
+                  floatTextsRef.current.push({
+                    x: dc2.x,
+                    y: dc2.y - geom.cellSize * 0.18,
+                    text: `-${seq.payload.crushDamage}`,
+                    color: '#FDBA74',
+                    createdAt: now,
+                    durationMs: 760,
+                    small: true,
                   });
                 }
               }
@@ -1693,9 +2101,12 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
             const originCenter = getCellCenter(geom, payload.origin.r, payload.origin.c);
             const dropScale =
               animPhase === 'ACTION' ? easeOutBack(Math.min(1, actionProgress * 1.9)) : 1;
+            // Ram Titan thrust: distinct push (lunge & release) vs crush (lunge & recoil) curves
             const thrust =
               payload.unitType === 'ram' && animPhase === 'ACTION'
-                ? Math.sin(Math.min(1, actionProgress * 1.25) * Math.PI)
+                ? payload.ramStep?.hasCrush
+                  ? ramCrushThrust(actionProgress)
+                  : ramPushThrust(actionProgress)
                 : 0;
             const fadeOutBlast =
               payload.unitType === 'blast' && animPhase === 'SETTLE'
@@ -1721,11 +2132,15 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           }
 
           if (payload.ramStep && payload.ramStep.pushed.length > 0) {
-            const slideT =
-              animPhase === 'ACTION' ? easeOutCubic(Math.min(1, actionProgress * 1.2)) : 1;
-            for (const moved of payload.ramStep.pushed) {
+            for (const [mIdx, moved] of payload.ramStep.pushed.entries()) {
               const fromPt = getCellCenter(geom, moved.from.r, moved.from.c);
               const toPt = getCellCenter(geom, moved.to.r, moved.to.c);
+              // Push slide runs on its own beat: starts after the ram lunge
+              // (30% into ACTION) with per-chain-index stagger, lands ~88%.
+              const slideT =
+                animPhase === 'ACTION'
+                  ? easeOutCubic(clamp01((actionProgress - 0.3 - mIdx * 0.06) / 0.55))
+                  : 1;
               const mx = fromPt.x + (toPt.x - fromPt.x) * slideT;
               const my = fromPt.y + (toPt.y - fromPt.y) * slideT;
               const keyTo = `${moved.to.r},${moved.to.c}`;
@@ -1973,54 +2388,132 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           const originPt = getCellCenter(geom, payload.origin.r, payload.origin.c);
           const easeT = easeOutCubic(actionProgress);
 
-          // Flank Sentinel green energy pincer beams
+          // Flank Sentinel pincer: twin energy link beams between the sentinels
           if (payload.unitType === 'flank' && payload.flankBeams.length > 0) {
             ctx.save();
             for (const beam of payload.flankBeams) {
               const p1 = getCellCenter(geom, beam.from.r, beam.from.c);
               const p2 = getCellCenter(geom, beam.to.r, beam.to.c);
-              const curX = p1.x + (p2.x - p1.x) * Math.min(1, easeT * 1.4);
-              const curY = p1.y + (p2.y - p1.y) * Math.min(1, easeT * 1.4);
+              const reach = Math.min(1, easeT * 1.4);
+              const curX = p1.x + (p2.x - p1.x) * reach;
+              const curY = p1.y + (p2.y - p1.y) * reach;
 
               ctx.lineCap = 'round';
-              ctx.strokeStyle = 'rgba(34, 197, 94, 0.45)';
-              ctx.lineWidth = 9 * (1 - actionProgress * 0.35);
+
+              // Soft outer glow
+              ctx.strokeStyle = `rgba(34, 197, 94, ${0.4 * (1 - actionProgress * 0.4)})`;
+              ctx.lineWidth = 11 * (1 - actionProgress * 0.35);
               ctx.beginPath();
               ctx.moveTo(p1.x, p1.y);
               ctx.lineTo(curX, curY);
               ctx.stroke();
 
-              ctx.strokeStyle = '#86EFAC';
-              ctx.lineWidth = 3.2;
+              // Mid energy body
+              ctx.strokeStyle = '#4ADE80';
+              ctx.lineWidth = 3.6;
               ctx.beginPath();
               ctx.moveTo(p1.x, p1.y);
               ctx.lineTo(curX, curY);
               ctx.stroke();
+
+              // White-hot flowing energy core (animated dashes)
+              ctx.save();
+              ctx.setLineDash([7, 5]);
+              ctx.lineDashOffset = -timeSec * 70;
+              ctx.strokeStyle = `rgba(236, 253, 245, ${0.95 - actionProgress * 0.4})`;
+              ctx.lineWidth = 1.7;
+              ctx.beginPath();
+              ctx.moveTo(p1.x, p1.y);
+              ctx.lineTo(curX, curY);
+              ctx.stroke();
+              ctx.restore();
+
+              // Arcing electric jitter around the beam midline
+              const jitter = Math.sin(timeSec * 22 + beam.to.r * 3 + beam.to.c) * 2.4;
+              const midX = (p1.x + curX) / 2 - (p2.y - p1.y) * 0.04 + jitter * 0.4;
+              const midY = (p1.y + curY) / 2 + (p2.x - p1.x) * 0.04;
+              ctx.strokeStyle = `rgba(187, 247, 208, ${0.5 - actionProgress * 0.25})`;
+              ctx.lineWidth = 1.1;
+              ctx.beginPath();
+              ctx.moveTo(p1.x, p1.y);
+              ctx.lineTo(midX, midY);
+              ctx.lineTo(curX, curY);
+              ctx.stroke();
+
+              // Traveling impact flare at the beam head
+              ctx.beginPath();
+              ctx.arc(curX, curY, 3.2 + 1.6 * Math.sin(timeSec * 18), 0, Math.PI * 2);
+              ctx.fillStyle = '#D9F99D';
+              ctx.fill();
+
+              // Lock-on flare pulsing at the receiving anchor sentinel
+              if (reach >= 1) {
+                const flare = 0.5 + 0.5 * Math.sin(timeSec * 14);
+                ctx.beginPath();
+                ctx.arc(p2.x, p2.y, geom.cellSize * (0.14 + flare * 0.05), 0, Math.PI * 2);
+                ctx.strokeStyle = `rgba(134, 239, 172, ${0.75 - actionProgress * 0.3})`;
+                ctx.lineWidth = 2;
+                ctx.stroke();
+              }
             }
             ctx.restore();
           }
 
-          // Pulse Tower expanding concentric blue shockwave ring
+          // Pulse Tower: outward diffusing shockwave rings + orthogonal lane rays
           if (payload.unitType === 'pulse') {
-            const maxRad = geom.cellSize * ((payload.pulseRange || 1) + 0.65);
-            const curRad = maxRad * easeT;
-            const ringAlpha = 1 - actionProgress * 0.75;
+            const range = payload.pulseRange || 1;
+            const maxRad = geom.cellSize * (range + 0.65);
             ctx.save();
+            // Core flash shrinking into the emitter
+            const coreR = geom.cellSize * (0.5 - easeT * 0.3);
+            const coreGrad = ctx.createRadialGradient(originPt.x, originPt.y, 1, originPt.x, originPt.y, coreR);
+            coreGrad.addColorStop(0, `rgba(240, 249, 255, ${0.85 * (1 - actionProgress)})`);
+            coreGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+            ctx.fillStyle = coreGrad;
             ctx.beginPath();
-            ctx.arc(originPt.x, originPt.y, curRad, 0, Math.PI * 2);
-            ctx.strokeStyle = `rgba(56, 189, 248, ${ringAlpha})`;
-            ctx.lineWidth = 6 * (1 - actionProgress * 0.5);
-            ctx.stroke();
+            ctx.arc(originPt.x, originPt.y, coreR, 0, Math.PI * 2);
+            ctx.fill();
 
-            ctx.beginPath();
-            ctx.arc(originPt.x, originPt.y, curRad * 0.72, 0, Math.PI * 2);
-            ctx.strokeStyle = `rgba(224, 242, 254, ${ringAlpha * 0.8})`;
-            ctx.lineWidth = 2.2;
-            ctx.stroke();
+            // Three staggered expanding shockwave rings
+            for (let i = 0; i < 3; i += 1) {
+              const rt = clamp01(actionProgress * 1.45 - i * 0.18);
+              if (rt <= 0) continue;
+              const rad = maxRad * easeOutCubic(rt);
+              const ringAlpha = (1 - rt) * (0.85 - i * 0.22);
+              ctx.beginPath();
+              ctx.arc(originPt.x, originPt.y, rad, 0, Math.PI * 2);
+              ctx.strokeStyle = `rgba(56, 189, 248, ${ringAlpha})`;
+              ctx.lineWidth = 5.5 * (1 - rt) + 1;
+              ctx.stroke();
+              ctx.beginPath();
+              ctx.arc(originPt.x, originPt.y, rad * 0.86, 0, Math.PI * 2);
+              ctx.strokeStyle = `rgba(224, 242, 254, ${ringAlpha * 0.65})`;
+              ctx.lineWidth = 1.6;
+              ctx.stroke();
+            }
+
+            // Ortho lane rays showing the cross-shaped pulse corridors
+            const laneLen = Math.min(maxRad * easeT, geom.cellSize * (range + 0.1));
+            for (const lane of ORTHO_DIRS) {
+              const tipX = originPt.x + lane.dc * laneLen;
+              const tipY = originPt.y + lane.dr * laneLen;
+              ctx.strokeStyle = `rgba(125, 211, 252, ${0.55 * (1 - actionProgress * 0.7)})`;
+              ctx.lineWidth = 3.4 * (1 - actionProgress * 0.5);
+              ctx.lineCap = 'round';
+              ctx.beginPath();
+              ctx.moveTo(originPt.x, originPt.y);
+              ctx.lineTo(tipX, tipY);
+              ctx.stroke();
+              // Leading edge comet
+              ctx.beginPath();
+              ctx.arc(tipX, tipY, 3 * (1 - actionProgress * 0.5) + 1.2, 0, Math.PI * 2);
+              ctx.fillStyle = `rgba(240, 249, 255, ${0.85 * (1 - actionProgress)})`;
+              ctx.fill();
+            }
             ctx.restore();
           }
 
-          // Ram Titan Wall Crush shock burst
+          // Ram Titan Wall Crush: impact star + hot core + shock ring at wall contact
           if (payload.unitType === 'ram' && payload.ramStep?.hasCrush && payload.direction) {
             const delta = DIR_DELTAS[payload.direction];
             const last = payload.ramStep.crushPoints[payload.ramStep.crushPoints.length - 1];
@@ -2028,19 +2521,48 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
               const cp = getCellCenter(geom, last.r, last.c);
               const ix = cp.x + delta.dc * geom.cellSize * 0.44;
               const iy = cp.y + delta.dr * geom.cellSize * 0.44;
-              ctx.save();
-              ctx.beginPath();
-              ctx.arc(ix, iy, geom.cellSize * (0.25 + easeT * 0.55), 0, Math.PI * 2);
-              ctx.strokeStyle = `rgba(251, 146, 60, ${1 - actionProgress})`;
-              ctx.lineWidth = 4;
-              ctx.stroke();
-              ctx.restore();
+              const it = clamp01((actionProgress - 0.42) / 0.5);
+              if (it > 0) {
+                const starLen = geom.cellSize * (0.2 + easeOutCubic(it) * 0.5);
+                ctx.save();
+                ctx.translate(ix, iy);
+                // Radiating impact spokes (6, slightly uneven like a crack burst)
+                ctx.strokeStyle = `rgba(253, 224, 71, ${0.9 * (1 - it)})`;
+                ctx.lineWidth = 2.4 * (1 - it * 0.5);
+                ctx.lineCap = 'round';
+                for (let i = 0; i < 6; i += 1) {
+                  const a = (i * Math.PI) / 3 + 0.22 + hashRand(i, 7) * 0.24;
+                  const len = starLen * (0.72 + hashRand(i, 11) * 0.5);
+                  ctx.beginPath();
+                  ctx.moveTo(0, 0);
+                  ctx.lineTo(Math.cos(a) * len, Math.sin(a) * len);
+                  ctx.stroke();
+                }
+                // Expanding shock ring
+                ctx.beginPath();
+                ctx.arc(0, 0, geom.cellSize * (0.18 + easeOutCubic(it) * 0.62), 0, Math.PI * 2);
+                ctx.strokeStyle = `rgba(251, 146, 60, ${0.85 * (1 - it)})`;
+                ctx.lineWidth = 3.4 * (1 - it * 0.6);
+                ctx.stroke();
+                // Searing hot contact core
+                const hotGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, geom.cellSize * 0.3);
+                hotGrad.addColorStop(0, `rgba(255, 247, 237, ${0.85 * (1 - it)})`);
+                hotGrad.addColorStop(0.5, `rgba(249, 115, 22, ${0.55 * (1 - it)})`);
+                hotGrad.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = hotGrad;
+                ctx.beginPath();
+                ctx.arc(0, 0, geom.cellSize * 0.3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+              }
             }
           }
 
-          // Alchemical Blast / Orbital / Enchant Bomb 3x3 Explosion
+          // Alchemical Blast / Orbital / Enchant Bomb: 3x3 cell-aligned burst
           for (const bc of payload.blastCenters) {
             const center = getCellCenter(geom, bc.r, bc.c);
+
+            // Expanding radial fireball
             const blastRad = geom.cellSize * (0.4 + easeT * 1.45);
             const blastGrad = ctx.createRadialGradient(
               center.x,
@@ -2058,6 +2580,39 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
             ctx.beginPath();
             ctx.arc(center.x, center.y, blastRad, 0, Math.PI * 2);
             ctx.fill();
+
+            // Cell-aligned 3x3 detonation tiles, staggered center -> corners
+            for (let dr = -1; dr <= 1; dr += 1) {
+              for (let dc = -1; dc <= 1; dc += 1) {
+                const nr = bc.r + dr;
+                const nc = bc.c + dc;
+                if (!inBounds(nr, nc)) continue;
+                const dist = Math.max(Math.abs(dr), Math.abs(dc));
+                const ct = clamp01((actionProgress - dist * 0.12) / 0.55);
+                if (ct <= 0) continue;
+                const fade = 1 - ct;
+                const { x, y } = getCellTopLeft(geom, nr, nc);
+                roundRectPath(ctx, x + 2.5, y + 2.5, geom.cellSize - 5, geom.cellSize - 5, 5);
+                ctx.fillStyle = `rgba(249, 115, 22, ${0.38 * fade})`;
+                ctx.fill();
+                ctx.strokeStyle = `rgba(253, 224, 71, ${0.85 * fade})`;
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                // Initial white-hot flash inside each tile
+                if (ct < 0.5) {
+                  roundRectPath(ctx, x + 5, y + 5, geom.cellSize - 10, geom.cellSize - 10, 4);
+                  ctx.fillStyle = `rgba(254, 249, 195, ${0.6 * (1 - ct * 2)})`;
+                  ctx.fill();
+                }
+              }
+            }
+
+            // Expanding square shockwave border around the 3x3 footprint
+            const sqHalf = geom.cellSize * (0.7 + easeT * 0.85);
+            ctx.strokeStyle = `rgba(254, 240, 138, ${0.7 * (1 - actionProgress)})`;
+            ctx.lineWidth = 2.6 * (1 - actionProgress * 0.5);
+            roundRectPath(ctx, center.x - sqHalf, center.y - sqHalf, sqHalf * 2, sqHalf * 2, 8);
+            ctx.stroke();
           }
         }
 
@@ -2075,16 +2630,16 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
         // 4E. Canvas Floating Score & Event Numbers
         for (const ft of floatTextsRef.current) {
           const progress = (now - ft.createdAt) / ft.durationMs;
-          const riseY = easeOutCubic(progress) * 28;
+          const riseY = easeOutCubic(progress) * (ft.small ? 18 : 28);
           const fade = progress > 0.65 ? 1 - (progress - 0.65) / 0.35 : 1;
 
           ctx.save();
           ctx.globalAlpha = Math.max(0, fade);
-          ctx.font = '800 16px "JetBrains Mono", monospace';
+          ctx.font = `800 ${ft.small ? 12 : 16}px "JetBrains Mono", monospace`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.strokeStyle = '#090D16';
-          ctx.lineWidth = 4;
+          ctx.lineWidth = ft.small ? 3 : 4;
           ctx.strokeText(ft.text, ft.x, ft.y - riseY);
           ctx.fillStyle = ft.color;
           ctx.fillText(ft.text, ft.x, ft.y - riseY);
