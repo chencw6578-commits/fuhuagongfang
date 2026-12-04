@@ -1826,7 +1826,6 @@ export function startWave(state: RunState, waveIndex = 1): RunState {
     swapsRemaining: 1,
     purgedThisTurn: false,
     combo: 0,
-    stageArcMult: 0,
     comboShieldUsedThisStage: false,
   };
   return refreshIntents(next);
