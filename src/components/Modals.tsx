@@ -91,8 +91,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         <p className="text-sm sm:text-base text-slate-300 mt-3 max-w-lg leading-relaxed">
           {t(
             language,
-            'Hold back the creeping Blight! Deploy Pincer Sentinels, Pulse Towers, Ram Titans & Blast Charges within 8 turns—if Blight reaches 30 cells, the fortress falls.',
-            '在 7×7 战场上阻击每回合不断蔓延的暗紫腐化！部署夹击哨兵、脉冲塔、重锤推土机与爆破弹，8 回合内达标突围——腐化突破 30 格即刻吞噬败北！'
+            'Hold back the creeping Blight! Deploy Pincer Sentinels, Pulse Towers, Ram Titans & Blast Charges — but Blight reacts after EVERY card, creeping toward the Core Beacon at the center. If the Core falls or Blight fills 30 cells, you lose.',
+            '阻击不断蔓延的暗紫腐化！部署夹击哨兵、脉冲塔、重锤推土机与爆破弹——但每部署一张牌，腐化就会立刻向中央的核心信标推进一次。核心被摧毁或腐化占满 30 格即告败北！'
           )}
         </p>
 
@@ -266,8 +266,8 @@ export const UnitGuideModal: React.FC<UnitGuideModalProps> = ({
             <p className="leading-relaxed text-purple-200/90">
               {t(
                 language,
-                'Spores spread onto adjacent empty cells every turn. Hives spawn +2 Spores/turn (+250 pts & +1g when destroyed). At 30+ Blight cells, the fortress falls!',
-                '孢子每回合向四周空位蔓延；腐化母巢每回合额外喷发 2 个新孢子，摧毁奖励 +250 基础分与 +1 金币。腐化达到 30 格即刻吞噬败北！'
+                'Blight reacts after EVERY card you deploy, creeping toward the Core Beacon at the center. Units whose shields break are devoured and sprout as Blight. If the Core hits 0 HP — or 30+ cells are corrupted — you lose!',
+                '每部署一张牌，腐化立即向中央核心信标推进一次；被击穿护盾的友军会被吞噬并化为腐化。核心归零或腐化占满 30 格即刻败北！'
               )}
             </p>
           </div>
@@ -308,7 +308,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 }) => {
   const blightCount = countBlightCells(run.board);
   const canRevive =
-    (run.gameOverReason === 'no_moves' || run.gameOverReason === 'blight_overload') &&
+    (run.gameOverReason === 'no_moves' ||
+      run.gameOverReason === 'blight_overload' ||
+      run.gameOverReason === 'core_breached') &&
     !run.reviveUsed;
   const nearTarget =
     run.gameOverReason === 'out_of_turns' &&
@@ -318,7 +320,13 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     run.gameOverReason === 'no_moves' && run.consumables.length > 0;
 
   const reasonText =
-    run.gameOverReason === 'blight_overload'
+    run.gameOverReason === 'core_breached'
+      ? t(
+          language,
+          'Core Beacon Destroyed by Blight',
+          '核心信标被腐化摧毁'
+        )
+      : run.gameOverReason === 'blight_overload'
       ? t(
           language,
           `Blight Overrun (${blightCount}/${BLIGHT_OVERLOAD_LIMIT} Cells Corrupted)`,

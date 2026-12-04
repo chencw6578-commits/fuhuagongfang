@@ -1,4 +1,5 @@
 import { ALL_UNIT_TYPES } from '../game/catalog';
+import { CORE_C, CORE_MAX_HP, CORE_R, createCoreState } from '../game/engine';
 import { PersistentStats, RunState } from '../game/types';
 
 const RUN_STORAGE_KEY = 'block_rogue_siege_run_v3';
@@ -48,6 +49,28 @@ export function loadRunState(): RunState | null {
       for (const id of ALL_UNIT_TYPES) {
         if (!parsed.unitLevels[id]) parsed.unitLevels[id] = 1;
       }
+    }
+    // Migrate saves created before the Core Beacon existed
+    if (
+      !parsed.core ||
+      typeof parsed.core.hp !== 'number' ||
+      typeof parsed.core.maxHp !== 'number'
+    ) {
+      parsed.core = createCoreState();
+    } else {
+      parsed.core = {
+        r: CORE_R,
+        c: CORE_C,
+        hp: Math.max(0, Math.min(CORE_MAX_HP, parsed.core.hp)),
+        maxHp: CORE_MAX_HP,
+      };
+    }
+    // The core cell must stay clear of units, blight and terrain
+    if (parsed.board[CORE_R]?.[CORE_C] !== undefined) {
+      parsed.board[CORE_R][CORE_C] = null;
+    }
+    if (parsed.terrain[CORE_R]) {
+      parsed.terrain[CORE_R][CORE_C] = null;
     }
     return parsed;
   } catch {

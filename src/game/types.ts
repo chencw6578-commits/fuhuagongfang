@@ -153,12 +153,23 @@ export interface TurnEndSummary {
   gravityShifted: boolean;
   overloadTriggered: boolean;
   blightCountAfter: number;
+  // Core Beacon: damage dealt this tick, and friendly units converted into blight
+  coreDamage?: number;
+  convertedCoords?: Coord[];
+}
+
+export interface CoreState {
+  r: number;
+  c: number;
+  hp: number;
+  maxHp: number;
 }
 
 export interface RunState {
   phase: GamePhase;
   board: Board;
   terrain: TerrainGrid;
+  core: CoreState;
   hand: HandTile[];
   heldTile: HandTile | null;
   holdUsedThisTurn: boolean;
@@ -187,7 +198,7 @@ export interface RunState {
   shopRerollUsedAd: boolean;
   shopTakeAllUsed: boolean;
   earlyClearDismissed: boolean;
-  gameOverReason: 'no_moves' | 'out_of_turns' | 'blight_overload' | null;
+  gameOverReason: 'no_moves' | 'out_of_turns' | 'blight_overload' | 'core_breached' | null;
 }
 
 export interface PersistentStats {

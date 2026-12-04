@@ -38,6 +38,20 @@ export const DEFAULT_MAX_TURNS = 8;
 export const MAX_RELICS = 5;
 export const MAX_CONSUMABLES = 2;
 
+// Core Beacon: a fixed structure at the board center. If Blight destroys it the run
+// ends immediately, which gives the "defense" side a concrete, lose-able stake.
+export const CORE_R = 3;
+export const CORE_C = 3;
+export const CORE_MAX_HP = 10;
+
+export function isCoreCell(r: number, c: number): boolean {
+  return r === CORE_R && c === CORE_C;
+}
+
+export function createCoreState(): { r: number; c: number; hp: number; maxHp: number } {
+  return { r: CORE_R, c: CORE_C, hp: CORE_MAX_HP, maxHp: CORE_MAX_HP };
+}
+
 const DIRECTIONS: Direction[] = ['up', 'right', 'down', 'left'];
 
 const DIR_DELTAS: Record<Direction, { dr: number; dc: number }> = {
@@ -244,7 +258,7 @@ export function countEmptyCells(board: Board): number {
   let count = 0;
   for (let r = 0; r < GRID_SIZE; r += 1) {
     for (let c = 0; c < GRID_SIZE; c += 1) {
-      if (board[r][c] === null) count += 1;
+      if (board[r][c] === null && !isCoreCell(r, c)) count += 1;
     }
   }
   return count;
@@ -280,7 +294,10 @@ function spawnBlightWave(
   const empty: Coord[] = [];
   for (let r = 0; r < GRID_SIZE; r += 1) {
     for (let c = 0; c < GRID_SIZE; c += 1) {
-      if (board[r][c] === null) empty.push({ r, c });
+      // Keep the Core Beacon and its four neighbours clear on spawn so the player
+      // always gets at least one card of grace before the core can be hit.
+      const nearCore = Math.abs(r - CORE_R) + Math.abs(c - CORE_C) <= 1;
+      if (board[r][c] === null && !isCoreCell(r, c) && !nearCore) empty.push({ r, c });
     }
   }
   const pool = shuffle(empty);
@@ -288,7 +305,10 @@ function spawnBlightWave(
 
   // Prefer placing Hives slightly inward when possible
   const innerPool = shuffle(
-    empty.filter((pt) => pt.r >= 1 && pt.r <= GRID_SIZE - 2 && pt.c >= 1 && pt.c <= GRID_SIZE - 2)
+    empty.filter(
+      (pt) =>
+        pt.r >= 1 && pt.r <= GRID_SIZE - 2 && pt.c >= 1 && pt.c <= GRID_SIZE - 2
+    )
   );
   let hivesPlaced = 0;
   for (const pt of innerPool) {
@@ -371,7 +391,7 @@ export function populateStageBoard(
   const allCoords: Coord[] = [];
   for (let r = 0; r < GRID_SIZE; r += 1) {
     for (let c = 0; c < GRID_SIZE; c += 1) {
-      allCoords.push({ r, c });
+      if (!isCoreCell(r, c)) allCoords.push({ r, c });
     }
   }
   const terrainPool = shuffle(allCoords);
@@ -430,11 +450,12 @@ export function generateHand(
 }
 
 export function canPlaceTileAt(board: Board, r: number, c: number): boolean {
-  return inBounds(r, c) && board[r][c] === null;
+  return inBounds(r, c) && !isCoreCell(r, c) && board[r][c] === null;
 }
 
 export function canSwapCells(board: Board, a: Coord, b: Coord): boolean {
   if (!inBounds(a.r, a.c) || !inBounds(b.r, b.c)) return false;
+  if (isCoreCell(a.r, a.c) || isCoreCell(b.r, b.c)) return false;
   if (Math.abs(a.r - b.r) + Math.abs(a.c - b.c) !== 1) return false;
   const cellA = board[a.r][a.c];
   const cellB = board[b.r][b.c];
@@ -618,7 +639,8 @@ function simulateCombatPlacement(
 
       const endR = r + delta.dr * step;
       const endC = c + delta.dc * step;
-      const canSlide = inBounds(endR, endC) && simBoard[endR][endC] === null;
+      const canSlide =
+        inBounds(endR, endC) && simBoard[endR][endC] === null && !isCoreCell(endR, endC);
 
       if (canSlide) {
         // Slide chain 1 cell forward
@@ -1171,41 +1193,46 @@ export function evaluateSwapPreview(
   return { valid: true, triggersFlankCount: 0 };
 }
 
-function applyBlightSpreadTurnEnd(
+// Blight now acts during the player's turn: once after every deployed card.
+// Directions are intent-driven (creep toward the Core Beacon) instead of random,
+// so the highlighted threat cells are a real, plannable warning.
+function orderDirsTowardCore(r: number, c: number): Array<{ dr: number; dc: number }> {
+  return ORTHO_DIRS.map((d, idx) => {
+    const nr = r + d.dr;
+    const nc = c + d.dc;
+    const dist = Math.abs(nr - CORE_R) + Math.abs(nc - CORE_C);
+    // Stable per-cell jitter keeps the creep organic without breaking predictability
+    const jitter = Math.abs(Math.sin(nr * 12.9898 + nc * 78.233));
+    return { d, score: dist + jitter * 0.35, idx };
+  })
+    .sort((a, b) => a.score - b.score || a.idx - b.idx)
+    .map((s) => s.d);
+}
+
+function applyBlightTick(
   state: RunState,
   board: Board,
-  turnsRemainingAfter: number
+  core: { hp: number }
 ): TurnEndSummary {
-  if (turnsRemainingAfter <= 0) {
-    return {
-      infectedCoords: [],
-      blockedCoords: [],
-      gravityShifted: false,
-      overloadTriggered: countBlightCells(board) >= BLIGHT_OVERLOAD_LIMIT,
-      blightCountAfter: countBlightCells(board),
-    };
-  }
-
-  let gravityShifted = false;
-  if (state.boss?.id === 'plague_wind') {
-    for (let r = GRID_SIZE - 2; r >= 0; r -= 1) {
-      for (let c = 0; c < GRID_SIZE; c += 1) {
-        if (board[r][c] !== null && board[r + 1][c] === null) {
-          board[r + 1][c] = board[r][c];
-          board[r][c] = null;
-          gravityShifted = true;
-        }
-      }
-    }
-  }
-
   const shieldDmg = state.boss?.id === 'shield_breaker' ? 2 : 1;
   const infectedCoords: Coord[] = [];
   const blockedCoords: Coord[] = [];
+  const convertedCoords: Coord[] = [];
   const infectedSet = new Set<string>();
+  let coreDamage = 0;
+  let coreHitThisTick = false;
 
-  const tryInfectOrAttack = (nr: number, nc: number, kind: BlightKind) => {
+  const tryInfectOrAttack = (nr: number, nc: number, kind: BlightKind): boolean => {
     if (!inBounds(nr, nc)) return false;
+    if (isCoreCell(nr, nc)) {
+      // Blight batters the Core Beacon instead of occupying its cell (max 1/tick)
+      if (!coreHitThisTick) {
+        coreHitThisTick = true;
+        core.hp = Math.max(0, core.hp - 1);
+        coreDamage = 1;
+      }
+      return true;
+    }
     const target = board[nr][nc];
     if (target === null) {
       const k = `${nr},${nc}`;
@@ -1219,7 +1246,9 @@ function applyBlightSpreadTurnEnd(
       const nextShield = (target.shieldHp || 1) - shieldDmg;
       blockedCoords.push({ r: nr, c: nc });
       if (nextShield <= 0) {
-        board[nr][nc] = null;
+        // Devoured: a breached unit is consumed and sprouts as Blight
+        board[nr][nc] = makeBlightCell('spore', 1);
+        convertedCoords.push({ r: nr, c: nc });
       } else {
         board[nr][nc] = { ...target, shieldHp: nextShield };
       }
@@ -1228,7 +1257,6 @@ function applyBlightSpreadTurnEnd(
     return false;
   };
 
-  // Snapshot current blight positions before spread
   const hives: Coord[] = [];
   const normalBlight: Coord[] = [];
   for (let r = 0; r < GRID_SIZE; r += 1) {
@@ -1241,38 +1269,34 @@ function applyBlightSpreadTurnEnd(
     }
   }
 
-  // 1. Hives each launch up to 2 adjacent spreads/attacks
+  // Hives: one attempt per tick (≈2 per turn, matching the old turn-end budget)
   for (const hPt of hives) {
-    let attempts = 0;
-    for (const d of shuffle(ORTHO_DIRS)) {
-      if (attempts >= 2) break;
-      const nr = hPt.r + d.dr;
-      const nc = hPt.c + d.dc;
-      if (tryInfectOrAttack(nr, nc, 'spore')) {
-        attempts += 1;
-      }
+    for (const d of orderDirsTowardCore(hPt.r, hPt.c)) {
+      if (tryInfectOrAttack(hPt.r + d.dr, hPt.c + d.dc, 'spore')) break;
     }
   }
 
-  // 2. Normal Spores / Thorns spread proportionally to surviving count
-  const totalNormals = normalBlight.length;
-  const maxNormalSpreads =
-    totalNormals > 0
-      ? Math.min(5, Math.max(1, Math.ceil(totalNormals / 3))) +
+  // Normals: split the old per-turn spread budget across the turn's card ticks
+  const perTurnBudget =
+    normalBlight.length > 0
+      ? Math.min(5, Math.max(1, Math.ceil(normalBlight.length / 3))) +
         (state.boss?.id === 'blight_matriarch' ? 2 : 0)
       : 0;
-
-  let normalSpreadDone = 0;
-  for (const pt of shuffle(normalBlight)) {
-    if (normalSpreadDone >= maxNormalSpreads) break;
-    const dirs = shuffle(ORTHO_DIRS);
-    for (const d of dirs) {
-      const nr = pt.r + d.dr;
-      const nc = pt.c + d.dc;
+  const tickBudget = Math.max(1, Math.round(perTurnBudget / 3));
+  let done = 0;
+  // Blight nearest the Core acts first, concentrating pressure at the center
+  const ordered = [...normalBlight].sort((a, b) => {
+    const da = Math.abs(a.r - CORE_R) + Math.abs(a.c - CORE_C);
+    const db = Math.abs(b.r - CORE_R) + Math.abs(b.c - CORE_C);
+    return da - db;
+  });
+  for (const pt of ordered) {
+    if (done >= tickBudget) break;
+    for (const d of orderDirsTowardCore(pt.r, pt.c)) {
       const spawnKind: BlightKind =
         state.boss?.id === 'thorn_carapace' && Math.random() < 0.35 ? 'thorn' : 'spore';
-      if (tryInfectOrAttack(nr, nc, spawnKind)) {
-        normalSpreadDone += 1;
+      if (tryInfectOrAttack(pt.r + d.dr, pt.c + d.dc, spawnKind)) {
+        done += 1;
         break;
       }
     }
@@ -1282,6 +1306,54 @@ function applyBlightSpreadTurnEnd(
   return {
     infectedCoords,
     blockedCoords,
+    gravityShifted: false,
+    overloadTriggered: blightCountAfter >= BLIGHT_OVERLOAD_LIMIT,
+    blightCountAfter,
+    coreDamage,
+    convertedCoords,
+  };
+}
+
+// Turn end no longer performs the main spread (that happens per card); it only
+// applies the Plague Gale gravity shift and re-checks the overload condition.
+function applyTurnEndGravity(
+  state: RunState,
+  board: Board,
+  turnsRemainingAfter: number
+): TurnEndSummary {
+  const blightCountBefore = countBlightCells(board);
+  if (turnsRemainingAfter <= 0) {
+    return {
+      infectedCoords: [],
+      blockedCoords: [],
+      gravityShifted: false,
+      overloadTriggered: blightCountBefore >= BLIGHT_OVERLOAD_LIMIT,
+      blightCountAfter: blightCountBefore,
+    };
+  }
+
+  let gravityShifted = false;
+  if (state.boss?.id === 'plague_wind') {
+    for (let r = GRID_SIZE - 2; r >= 0; r -= 1) {
+      for (let c = 0; c < GRID_SIZE; c += 1) {
+        if (
+          board[r][c] !== null &&
+          board[r + 1][c] === null &&
+          !isCoreCell(r, c) &&
+          !isCoreCell(r + 1, c)
+        ) {
+          board[r + 1][c] = board[r][c];
+          board[r][c] = null;
+          gravityShifted = true;
+        }
+      }
+    }
+  }
+
+  const blightCountAfter = countBlightCells(board);
+  return {
+    infectedCoords: [],
+    blockedCoords: [],
     gravityShifted,
     overloadTriggered: blightCountAfter >= BLIGHT_OVERLOAD_LIMIT,
     blightCountAfter,
@@ -1331,7 +1403,7 @@ function finalizeTurnAdvanceIfEmpty(
 
     if (turnsRemaining > 0) {
       handForNext = generateHand(state.stage, state.blockMods.mod_enchant_craft || 0, false);
-      turnEndSummary = applyBlightSpreadTurnEnd(state, board, turnsRemaining);
+      turnEndSummary = applyTurnEndGravity(state, board, turnsRemaining);
     }
   }
 
@@ -1473,6 +1545,10 @@ export function applyPlaceTile(
   const nextStageScore = state.stageScore + addedScore;
   const nextTotalScore = state.totalScore + addedScore;
 
+  // Combat resolution is instant; the Blight then reacts to that card (one tick).
+  const nextCore = { ...state.core };
+  const tickSummary = applyBlightTick(state, board, nextCore);
+
   const turnUpdate = finalizeTurnAdvanceIfEmpty(
     state,
     board,
@@ -1482,10 +1558,32 @@ export function applyPlaceTile(
     state.comboShieldUsedThisStage
   );
 
+  // Fold the per-card Blight tick into the summary the canvas animates.
+  const mergedSummary: TurnEndSummary | null =
+    tickSummary.infectedCoords.length > 0 ||
+    tickSummary.blockedCoords.length > 0 ||
+    (tickSummary.coreDamage || 0) > 0 ||
+    (tickSummary.convertedCoords?.length || 0) > 0
+      ? {
+          infectedCoords: tickSummary.infectedCoords,
+          blockedCoords: tickSummary.blockedCoords,
+          gravityShifted: turnUpdate.turnEndSummary?.gravityShifted ?? false,
+          overloadTriggered:
+            turnUpdate.turnEndSummary?.overloadTriggered ?? tickSummary.overloadTriggered,
+          blightCountAfter:
+            turnUpdate.turnEndSummary?.blightCountAfter ?? tickSummary.blightCountAfter,
+          coreDamage: tickSummary.coreDamage,
+          convertedCoords: tickSummary.convertedCoords,
+        }
+      : turnUpdate.turnEndSummary;
+
   let phase: RunState['phase'] = state.phase;
   let gameOverReason: RunState['gameOverReason'] = null;
 
-  if (turnUpdate.turnEndSummary?.overloadTriggered) {
+  if (nextCore.hp <= 0) {
+    phase = 'GAME_OVER';
+    gameOverReason = 'core_breached';
+  } else if (mergedSummary?.overloadTriggered ?? tickSummary.overloadTriggered) {
     phase = 'GAME_OVER';
     gameOverReason = 'blight_overload';
   } else if (turnUpdate.turnsRemaining === 0) {
@@ -1506,6 +1604,7 @@ export function applyPlaceTile(
       phase,
       board,
       terrain,
+      core: nextCore,
       hand: turnUpdate.hand,
       heldTile: nextHeldTile,
       holdUsedThisTurn: turnUpdate.holdUsedThisTurn,
@@ -1523,7 +1622,7 @@ export function applyPlaceTile(
     },
     feedback: evalRes.feedback,
     placedPoints,
-    turnEndSummary: turnUpdate.turnEndSummary,
+    turnEndSummary: mergedSummary,
   };
 }
 
@@ -1679,6 +1778,7 @@ export function applyReviveBlast(state: RunState): {
       ...state,
       phase: 'PLAYING',
       board,
+      core: { ...state.core, hp: state.core.maxHp },
       hand: nextHand,
       swapsRemaining: Math.max(1, state.swapsRemaining),
       reviveUsed: true,
@@ -1702,6 +1802,7 @@ export function createNewRun(luckyStart = false): RunState {
     phase: 'PLAYING',
     board,
     terrain,
+    core: createCoreState(),
     hand: generateHand(1, 0, false),
     heldTile: null,
     holdUsedThisTurn: false,
@@ -1867,6 +1968,7 @@ export function advanceToNextStage(state: RunState): RunState {
     terrain,
     stage: nextStage,
     boss: nextBoss,
+    core: { ...state.core, hp: state.core.maxHp },
     stageScore: 0,
     targetScore: getTargetScore(nextStage),
     turnsRemaining: DEFAULT_MAX_TURNS,

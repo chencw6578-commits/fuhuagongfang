@@ -620,7 +620,15 @@ export default function App() {
         emitClearFeedbackEffects(feedback, nextState.combo);
       }
 
-      triggerTurnEndCue(turnEndSummary);
+      // Per-card Blight ticks are frequent: only surface a banner when it matters
+      if (
+        turnEndSummary &&
+        ((turnEndSummary.coreDamage ?? 0) > 0 ||
+          turnEndSummary.infectedCoords.length >= 2 ||
+          turnEndSummary.gravityShifted)
+      ) {
+        triggerTurnEndCue(turnEndSummary);
+      }
 
       if (nextState.phase === 'GAME_OVER') {
         window.setTimeout(() => AudioManager.playGameOver(), 340);
@@ -1309,6 +1317,17 @@ export default function App() {
                 >
                   {run.turnsRemaining}/{run.maxTurns}T
                 </span>
+                <span
+                  title={t(lang, 'Core Beacon HP', '核心信标生命值')}
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-extrabold text-[11px] border shrink-0 ${
+                    run.core.hp <= 3
+                      ? 'bg-rose-950/90 border-rose-500 text-rose-200 animate-pulse'
+                      : 'bg-emerald-950/90 border-emerald-500/70 text-emerald-200'
+                  }`}
+                >
+                  <Shield className="w-3 h-3" />
+                  {run.core.hp}
+                </span>
                 <div className="flex items-baseline gap-1 min-w-0">
                   <span className="text-sm font-extrabold text-white truncate">
                     {displayStageScore.toLocaleString()}
@@ -1607,6 +1626,37 @@ export default function App() {
                       blightDanger ? 'bg-rose-500' : 'bg-purple-500'
                     }`}
                     style={{ width: `${blightPct}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Core Beacon Defense */}
+              <div
+                className={`mt-2 p-2.5 rounded-xl border ${
+                  run.core.hp <= 3
+                    ? 'bg-rose-950/60 border-rose-500/70'
+                    : 'bg-[#0C1E26] border-cyan-700/60'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs font-mono-num">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-cyan-200">
+                    <Shield className="w-3.5 h-3.5 text-cyan-300" />
+                    {t(lang, 'Core Beacon', '核心信标')}
+                  </span>
+                  <span
+                    className={`font-bold ${run.core.hp <= 3 ? 'text-rose-300' : 'text-white'}`}
+                  >
+                    {run.core.hp} / {run.core.maxHp}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-2 w-full rounded bg-slate-950 border border-cyan-900/60 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      run.core.hp <= 3 ? 'bg-rose-500' : 'bg-cyan-400'
+                    }`}
+                    style={{
+                      width: `${Math.round((run.core.hp / Math.max(1, run.core.maxHp)) * 100)}%`,
+                    }}
                   />
                 </div>
               </div>
@@ -1949,6 +1999,7 @@ export default function App() {
               ref={canvasRef}
               board={run.board}
               terrain={run.terrain}
+              core={run.core}
               hoverCoord={hoverCoord}
               activeTile={activeTile}
               previewEval={previewEval}

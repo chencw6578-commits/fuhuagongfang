@@ -11,6 +11,7 @@ import {
   Cell,
   ClearPreviewEvaluation,
   Coord,
+  CoreState,
   Direction,
   HandTile,
   Language,
@@ -57,6 +58,7 @@ export interface BattlefieldCanvasHandle {
 interface BattlefieldCanvasProps {
   board: Board;
   terrain: TerrainGrid;
+  core: CoreState;
   hoverCoord: Coord | null;
   activeTile: HandTile | null;
   previewEval: ClearPreviewEvaluation | null;
@@ -313,7 +315,8 @@ export function computeRamStep(
   }
   const endR = r + delta.dr * step;
   const endC = c + delta.dc * step;
-  const canSlide = inBounds(endR, endC) && board[endR][endC] === null;
+  const canSlide =
+    inBounds(endR, endC) && board[endR][endC] === null && !(endR === 3 && endC === 3);
   if (canSlide) {
     return {
       pushed: chain
@@ -560,6 +563,93 @@ function drawLayer1Chassis(
       }
     }
   }
+}
+
+// =========================================================================
+// CORE BEACON: the defendable objective fixed at board center
+// =========================================================================
+function drawCoreBeacon(
+  ctx: CanvasRenderingContext2D,
+  geom: BoardGeometry,
+  core: CoreState,
+  timeSec: number
+) {
+  const { x: cx, y: cy } = getCellCenter(geom, core.r, core.c);
+  const s = geom.cellSize * 0.9;
+  const critical = core.hp <= 3;
+  const pulse = 0.5 + 0.5 * Math.sin(timeSec * (critical ? 9 : 3.4));
+
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Ambient ground glow
+  const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, s * 0.95);
+  glow.addColorStop(
+    0,
+    critical
+      ? `rgba(244, 63, 94, ${0.3 + pulse * 0.2})`
+      : `rgba(34, 211, 238, ${0.18 + pulse * 0.12})`
+  );
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, 0, s * 0.95, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Hex armor housing
+  ctx.beginPath();
+  for (let i = 0; i < 6; i += 1) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 3;
+    const px = Math.cos(a) * s * 0.5;
+    const py = Math.sin(a) * s * 0.5;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#0B1220';
+  ctx.fill();
+  ctx.strokeStyle = critical ? '#FB7185' : '#22D3EE';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Inner rotor housing
+  ctx.beginPath();
+  ctx.arc(0, 0, s * 0.26, 0, Math.PI * 2);
+  ctx.fillStyle = critical ? '#7F1D1D' : '#083344';
+  ctx.fill();
+  ctx.strokeStyle = critical ? '#FCA5A5' : '#67E8F9';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Rotating tri-blade turbine
+  ctx.save();
+  ctx.rotate(timeSec * 1.1);
+  ctx.fillStyle = critical
+    ? `rgba(251, 113, 133, ${0.7 + pulse * 0.3})`
+    : `rgba(103, 232, 249, ${0.7 + pulse * 0.3})`;
+  for (let i = 0; i < 3; i += 1) {
+    ctx.rotate((Math.PI * 2) / 3);
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.03);
+    ctx.lineTo(s * 0.19, -s * 0.12);
+    ctx.lineTo(0, -s * 0.22);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // HP pips orbiting the housing
+  const maxHp = Math.max(1, core.maxHp);
+  for (let i = 0; i < maxHp; i += 1) {
+    const a = -Math.PI / 2 + (i / maxHp) * Math.PI * 2;
+    const px = Math.cos(a) * s * 0.62;
+    const py = Math.sin(a) * s * 0.62;
+    ctx.beginPath();
+    ctx.arc(px, py, s * 0.045, 0, Math.PI * 2);
+    ctx.fillStyle = i < core.hp ? (critical ? '#F87171' : '#34D399') : 'rgba(71,85,105,0.55)';
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 // =========================================================================
@@ -1437,6 +1527,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
     {
       board,
       terrain,
+      core,
       hoverCoord,
       activeTile,
       previewEval,
@@ -1469,6 +1560,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
     const propsRef = useRef({
       board,
       terrain,
+      core,
       hoverCoord,
       activeTile,
       previewEval,
@@ -1489,6 +1581,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
     propsRef.current = {
       board,
       terrain,
+      core,
       hoverCoord,
       activeTile,
       previewEval,
@@ -1964,6 +2057,9 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           spreadBlocked,
           timeSec
         );
+
+        // Core Beacon sits above the ground stains but beneath the units
+        drawCoreBeacon(ctx, geom, p.core, timeSec);
 
         // Persistent ground scorch craters (between floor and entities)
         for (const dec of scorchRef.current) {
