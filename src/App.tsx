@@ -10,6 +10,7 @@ import {
   Flame,
   HelpCircle,
   Home,
+  MapPin,
   RotateCw,
   Shield,
   ShieldAlert,
@@ -61,6 +62,7 @@ import {
   rotateDirection,
   transitionToShop,
 } from './game/engine';
+import { getStageAffix, getStageTheme } from './game/stageThemes';
 import {
   BLOCK_MOD_COPY,
   BOSS_COPY,
@@ -320,6 +322,15 @@ export default function App() {
       setSwapMode(false);
       setSwapSource(null);
       setInspectedRelic(null);
+      // URL cheat (undocumented): jump straight to a stage via ?stage=N
+      const stageParam = Number(new URLSearchParams(window.location.search).get('stage'));
+      if (Number.isFinite(stageParam) && stageParam >= 1 && stageParam <= 99) {
+        for (let s = 1; s < stageParam; s += 1) {
+          fresh.stage = s;
+          fresh.boss = null;
+          Object.assign(fresh, advanceToNextStage(fresh));
+        }
+      }
 
       setStats((prev) => {
         const updated = { ...prev, runsPlayed: prev.runsPlayed + 1 };
@@ -742,7 +753,7 @@ export default function App() {
 
       const coord =
         canvasRef.current?.clientToGridCoord(e.clientX, e.clientY, current.isTouch) ?? null;
-      if (coord && canPlaceTileAt(runStateRef.current.board, coord.r, coord.c)) {
+      if (coord && canPlaceTileAt(runStateRef.current.board, coord.r, coord.c, runStateRef.current.core)) {
         executePlacement(current.tile.uid, coord.r, coord.c);
       } else {
         AudioManager.playInvalid();
@@ -912,7 +923,7 @@ export default function App() {
         return;
       }
 
-      if (canSwapCells(run.board, swapSource, { r, c })) {
+      if (canSwapCells(run.board, swapSource, { r, c }, run.core)) {
         const result = applySwapCells(run, swapSource, { r, c });
         if (result) {
           setRun(result.nextState);
@@ -940,7 +951,7 @@ export default function App() {
     if (selectedTileUid) {
       const tile = getSelectedPlayableTile();
       if (!tile) return;
-      if (canPlaceTileAt(run.board, r, c)) {
+      if (canPlaceTileAt(run.board, r, c, run.core)) {
         executePlacement(tile.uid, r, c);
       } else {
         AudioManager.playInvalid();
@@ -1098,11 +1109,16 @@ export default function App() {
     : null;
 
   const previewEval =
-    activeTile && hoverCoord && canPlaceTileAt(run.board, hoverCoord.r, hoverCoord.c)
+    activeTile && hoverCoord && canPlaceTileAt(run.board, hoverCoord.r, hoverCoord.c, run.core)
       ? evaluatePlacePreview(run, activeTile, hoverCoord.r, hoverCoord.c)
       : null;
 
-  const threatCoords = useMemo(() => getNextTurnThreatCoords(run.board), [run.board]);
+  const threatCoords = useMemo(
+    () => getNextTurnThreatCoords(run.board, run.terrain, run.core),
+    [run.board, run.terrain, run.core]
+  );
+  const stageTheme = getStageTheme(run.stage);
+  const stageAffix = getStageAffix(run.stage);
   const blightCount = countBlightCells(run.board);
   const blightPct = Math.min(100, Math.round((blightCount / BLIGHT_OVERLOAD_LIMIT) * 100));
   const blightDanger = blightCount >= 21;
@@ -1309,6 +1325,22 @@ export default function App() {
                   {t(lang, `W${run.stage}`, `W${run.stage}`)}
                 </span>
                 <span
+                  title={
+                    stageAffix
+                      ? `${stageAffix.descEn} — ${stageTheme.descEn}`
+                      : stageTheme.descEn
+                  }
+                  className={`px-1.5 py-0.5 rounded font-bold text-[10px] border shrink-0 max-w-[128px] truncate ${
+                    stageAffix
+                      ? 'bg-fuchsia-950/90 border-fuchsia-500/70 text-fuchsia-200'
+                      : 'bg-slate-800/80 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {stageAffix
+                    ? t(lang, stageAffix.nameEn, stageAffix.nameZh)
+                    : t(lang, stageTheme.nameEn, stageTheme.nameZh)}
+                </span>
+                <span
                   className={`px-1.5 py-0.5 rounded font-extrabold text-[11px] border shrink-0 ${
                     run.turnsRemaining <= 2
                       ? 'bg-rose-950/90 border-rose-500 text-rose-200'
@@ -1355,6 +1387,26 @@ export default function App() {
 
             {/* Dual Compact Meters: Target Progress & Blight Overload */}
             <div className="grid grid-cols-[1.35fr_1fr] gap-2.5 mt-2 items-center">
+              {/* Stage Theme / Affix identity line */}
+              <div className="col-span-2 flex items-center gap-1.5 min-w-0">
+                <MapPin className="w-3 h-3 text-cyan-400 shrink-0" />
+                <span className="text-[10px] font-bold text-cyan-200 shrink-0">
+                  {t(lang, stageTheme.nameEn, stageTheme.nameZh)}
+                </span>
+                {stageAffix && (
+                  <span
+                    title={
+                      lang === 'en' ? stageAffix.descEn : stageAffix.descZh
+                    }
+                    className="px-1 py-px rounded bg-fuchsia-500/15 border border-fuchsia-400/60 text-fuchsia-200 text-[9px] font-bold truncate"
+                  >
+                    {t(lang, stageAffix.nameEn, stageAffix.nameZh)}
+                  </span>
+                )}
+                <span className="text-[9px] text-slate-500 truncate hidden sm:inline">
+                  {t(lang, stageTheme.descEn, stageTheme.descZh)}
+                </span>
+              </div>
               {/* Target Score Bar with 3 Stars */}
               <div className="relative h-2 rounded bg-slate-900 border border-slate-700">
                 <div className="h-full w-full rounded overflow-hidden">

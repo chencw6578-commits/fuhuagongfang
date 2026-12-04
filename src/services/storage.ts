@@ -1,5 +1,6 @@
 import { ALL_UNIT_TYPES } from '../game/catalog';
-import { CORE_C, CORE_MAX_HP, CORE_R, createCoreState } from '../game/engine';
+import { createCoreState } from '../game/engine';
+import { getStageCorePos } from '../game/stageThemes';
 import { PersistentStats, RunState } from '../game/types';
 
 const RUN_STORAGE_KEY = 'block_rogue_siege_run_v3';
@@ -56,21 +57,22 @@ export function loadRunState(): RunState | null {
       typeof parsed.core.hp !== 'number' ||
       typeof parsed.core.maxHp !== 'number'
     ) {
-      parsed.core = createCoreState();
+      parsed.core = createCoreState(parsed.stage);
     } else {
+      const pos = getStageCorePos(parsed.stage);
       parsed.core = {
-        r: CORE_R,
-        c: CORE_C,
-        hp: Math.max(0, Math.min(CORE_MAX_HP, parsed.core.hp)),
-        maxHp: CORE_MAX_HP,
+        r: pos.r,
+        c: pos.c,
+        hp: Math.max(0, Math.min(pos.maxHp, parsed.core.hp)),
+        maxHp: pos.maxHp,
       };
     }
     // The core cell must stay clear of units, blight and terrain
-    if (parsed.board[CORE_R]?.[CORE_C] !== undefined) {
-      parsed.board[CORE_R][CORE_C] = null;
+    if (parsed.board[parsed.core.r]?.[parsed.core.c] !== undefined) {
+      parsed.board[parsed.core.r][parsed.core.c] = null;
     }
-    if (parsed.terrain[CORE_R]) {
-      parsed.terrain[CORE_R][CORE_C] = null;
+    if (parsed.terrain[parsed.core.r]) {
+      parsed.terrain[parsed.core.r][parsed.core.c] = null;
     }
     return parsed;
   } catch {

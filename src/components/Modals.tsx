@@ -91,8 +91,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         <p className="text-sm sm:text-base text-slate-300 mt-3 max-w-lg leading-relaxed">
           {t(
             language,
-            'Hold back the creeping Blight! Deploy Pincer Sentinels, Pulse Towers, Ram Titans & Blast Charges — but Blight reacts after EVERY card, creeping toward the Core Beacon at the center. If the Core falls or Blight fills 30 cells, you lose.',
-            '阻击不断蔓延的暗紫腐化！部署夹击哨兵、脉冲塔、重锤推土机与爆破弹——但每部署一张牌，腐化就会立刻向中央的核心信标推进一次。核心被摧毁或腐化占满 30 格即告败北！'
+            'Hold back the creeping Blight! Deploy Pincer Sentinels, Pulse Towers, Ram Titans & Blast Charges — but Blight reacts after EVERY card, creeping toward the Core Beacon. If the Core falls or Blight fills 30 cells, you lose. Each stage has its own map theme, core position and affix — watch the badge!',
+            '阻击不断蔓延的暗紫腐化！部署夹击哨兵、脉冲塔、重锤推土机与爆破弹——但每部署一张牌，腐化就会立刻向核心信标推进。核心被摧毁或腐化占满 30 格即告败北！每一关都有专属地图主题、核心方位与词缀——留意关卡徽章！'
           )}
         </p>
 
@@ -266,8 +266,8 @@ export const UnitGuideModal: React.FC<UnitGuideModalProps> = ({
             <p className="leading-relaxed text-purple-200/90">
               {t(
                 language,
-                'Blight reacts after EVERY card you deploy, creeping toward the Core Beacon at the center. Units whose shields break are devoured and sprout as Blight. If the Core hits 0 HP — or 30+ cells are corrupted — you lose!',
-                '每部署一张牌，腐化立即向中央核心信标推进一次；被击穿护盾的友军会被吞噬并化为腐化。核心归零或腐化占满 30 格即刻败北！'
+                'Blight reacts after EVERY card you deploy, creeping toward the Core Beacon. Units whose shields break are devoured and sprout as Blight. If the Core hits 0 HP — or 30+ cells are corrupted — you lose! Rock obstacles block movement; Repair Pads heal units each turn; Barrier tiles cannot be infected.',
+                '每部署一张牌，腐化立即向核心信标推进一次；被击穿护盾的友军会被吞噬并化为腐化。核心归零或腐化占满 30 格即刻败北！岩石障碍阻挡移动与蔓延；维修台每回合为驻守单位恢复护盾；屏障格免疫感染。'
               )}
             </p>
           </div>

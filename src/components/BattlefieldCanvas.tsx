@@ -287,7 +287,8 @@ export function computeRamStep(
   r: number,
   c: number,
   direction: Direction,
-  hasSolarEcho: boolean
+  hasSolarEcho: boolean,
+  core?: { r: number; c: number }
 ): RamVisualStep {
   const delta = DIR_DELTAS[direction];
   const reach = hasSolarEcho ? 5 : 3;
@@ -316,7 +317,9 @@ export function computeRamStep(
   const endR = r + delta.dr * step;
   const endC = c + delta.dc * step;
   const canSlide =
-    inBounds(endR, endC) && board[endR][endC] === null && !(endR === 3 && endC === 3);
+    inBounds(endR, endC) &&
+    board[endR][endC] === null &&
+    !(core ? endR === core.r && endC === core.c : endR === 3 && endC === 3);
   if (canSlide) {
     return {
       pushed: chain
@@ -550,6 +553,55 @@ function drawLayer1Chassis(
         ctx.textBaseline = 'middle';
         ctx.fillText('+2g', 0, s * 0.56);
         ctx.restore();
+      } else if (tType === 'repair') {
+        // Repair Pad: soft green service cross etched into the plate
+        const pulse = 0.6 + 0.4 * Math.sin(timeSec * 2.4 + r * 0.7 + c);
+        ctx.save();
+        ctx.translate(cx, cy);
+        const s = cellSize * 0.3;
+        ctx.fillStyle = `rgba(52, 211, 153, ${0.08 + pulse * 0.06})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 1.05, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(52, 211, 153, ${0.55 + pulse * 0.3})`;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = `rgba(167, 243, 208, ${0.75 + pulse * 0.25})`;
+        const arm = s * 0.62;
+        const th = s * 0.22;
+        ctx.fillRect(-th / 2, -arm, th, arm * 2);
+        ctx.fillRect(-arm, -th / 2, arm * 2, th);
+        ctx.restore();
+      } else if (tType === 'barrier') {
+        // Barrier Tile: hex shield ward refusing blight infection
+        const pulse = 0.6 + 0.4 * Math.sin(timeSec * 2.9 + r + c * 1.3);
+        ctx.save();
+        ctx.translate(cx, cy);
+        const rad = cellSize * 0.3;
+        ctx.beginPath();
+        for (let i = 0; i < 6; i += 1) {
+          const a = -Math.PI / 2 + (i * Math.PI) / 3;
+          const px = Math.cos(a) * rad;
+          const py = Math.sin(a) * rad;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fillStyle = `rgba(34, 211, 238, ${0.07 + pulse * 0.05})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(103, 232, 249, ${0.5 + pulse * 0.28})`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        // Inner ward glyph
+        ctx.beginPath();
+        ctx.moveTo(0, -rad * 0.5);
+        ctx.lineTo(0, rad * 0.5);
+        ctx.moveTo(-rad * 0.38, -rad * 0.14);
+        ctx.lineTo(rad * 0.38, -rad * 0.14);
+        ctx.strokeStyle = `rgba(165, 243, 252, ${0.55 + pulse * 0.25})`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
       }
 
       // Orbital Strike center 3x3 readiness subtle laser bracket
@@ -563,6 +615,73 @@ function drawLayer1Chassis(
       }
     }
   }
+}
+
+// =========================================================================
+// ROCK OBSTACLES: impassable stage-skeleton boulders
+// =========================================================================
+function drawRockBoulder(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  cellSize: number,
+  timeSec: number,
+  r: number,
+  c: number
+) {
+  const s = cellSize * 0.86;
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(0, cellSize * 0.22, s * 0.44, s * 0.16, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Faceted boulder body — irregular heptagon
+  const wobble = Math.sin(r * 3.7 + c * 1.9);
+  ctx.beginPath();
+  const facets = 7;
+  for (let i = 0; i < facets; i += 1) {
+    const a = (i / facets) * Math.PI * 2 + wobble * 0.3;
+    const rad = s * (0.36 + 0.08 * Math.sin(i * 2.3 + wobble));
+    const px = Math.cos(a) * rad;
+    const py = Math.sin(a) * rad * 0.92;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, -s * 0.4, 0, s * 0.4);
+  grad.addColorStop(0, '#3E4757');
+  grad.addColorStop(0.55, '#2B3241');
+  grad.addColorStop(1, '#1B212C');
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Crack veins
+  ctx.strokeStyle = 'rgba(15, 20, 28, 0.85)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.22, -s * 0.18);
+  ctx.lineTo(-s * 0.05, -s * 0.02);
+  ctx.lineTo(-s * 0.16, s * 0.14);
+  ctx.moveTo(s * 0.1, -s * 0.24);
+  ctx.lineTo(s * 0.18, -s * 0.06);
+  ctx.lineTo(s * 0.3, s * 0.04);
+  ctx.stroke();
+
+  // Cold top highlight
+  ctx.strokeStyle = `rgba(203, 213, 225, ${0.18 + 0.06 * Math.sin(timeSec * 1.4 + r + c)})`;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.26, -s * 0.2);
+  ctx.quadraticCurveTo(0, -s * 0.38, s * 0.24, -s * 0.16);
+  ctx.stroke();
+  ctx.restore();
 }
 
 // =========================================================================
@@ -1817,15 +1936,15 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
     // Preview computation memoized cleanly for non-drag & drag hovers
     const previewFlankBeams = useMemo(() => {
       if (!activeTile || !hoverCoord || activeTile.unitType !== 'flank') return [];
-      if (!canPlaceTileAt(board, hoverCoord.r, hoverCoord.c)) return [];
+      if (!canPlaceTileAt(board, hoverCoord.r, hoverCoord.c, core)) return [];
       return computeFlankBeams(board, hoverCoord.r, hoverCoord.c, hasWallAnchor);
-    }, [activeTile, board, hasWallAnchor, hoverCoord]);
+    }, [activeTile, board, core, hasWallAnchor, hoverCoord]);
 
     const previewRamStep = useMemo(() => {
       if (!activeTile || !hoverCoord || activeTile.unitType !== 'ram') return null;
-      if (!canPlaceTileAt(board, hoverCoord.r, hoverCoord.c)) return null;
-      return computeRamStep(board, hoverCoord.r, hoverCoord.c, activeTile.direction, hasSolarEcho);
-    }, [activeTile, board, hasSolarEcho, hoverCoord]);
+      if (!canPlaceTileAt(board, hoverCoord.r, hoverCoord.c, core)) return null;
+      return computeRamStep(board, hoverCoord.r, hoverCoord.c, activeTile.direction, hasSolarEcho, core);
+    }, [activeTile, board, core, hasSolarEcho, hoverCoord]);
 
     const previewAuxRef = useRef({ previewFlankBeams, previewRamStep });
     previewAuxRef.current = { previewFlankBeams, previewRamStep };
@@ -2099,7 +2218,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           for (const d of ORTHO_DIRS) {
             const nr = p.swapSource.r + d.dr;
             const nc = p.swapSource.c + d.dc;
-            if (inBounds(nr, nc) && canSwapCells(p.board, p.swapSource, { r: nr, c: nc })) {
+            if (inBounds(nr, nc) && canSwapCells(p.board, p.swapSource, { r: nr, c: nc }, p.core)) {
               swapEligibleSet.add(`${nr},${nc}`);
             }
           }
@@ -2160,7 +2279,9 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
               scale = easeOutBack(Math.min(1, Math.max(0, (spreadProgress - 0.65) / 0.35)));
             }
 
-            if (cell.faction === 'unit' && cell.unitType) {
+            if (cell.faction === 'rock') {
+              drawRockBoulder(ctx, cx + shakeX, cy, geom.cellSize, timeSec, r, c);
+            } else if (cell.faction === 'unit' && cell.unitType) {
               drawUnitSilhouette(
                 ctx,
                 cx + shakeX,
@@ -2304,7 +2425,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
         const hover = p.hoverCoord;
         const tile = p.activeTile;
         if (hover && tile && !p.bombTargeting && !p.swapMode && animPhase === 'IDLE') {
-          const valid = canPlaceTileAt(p.board, hover.r, hover.c);
+          const valid = canPlaceTileAt(p.board, hover.r, hover.c, p.core);
           const { x: hx, y: hy } = getCellTopLeft(geom, hover.r, hover.c);
           const { x: hcx, y: hcy } = getCellCenter(geom, hover.r, hover.c);
 
@@ -2833,7 +2954,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           if (
             swipe.startCoord &&
             activeTile &&
-            canPlaceTileAt(board, swipe.startCoord.r, swipe.startCoord.c)
+            canPlaceTileAt(board, swipe.startCoord.r, swipe.startCoord.c, core)
           ) {
             if (onPlaceWithDirection) {
               onPlaceWithDirection(

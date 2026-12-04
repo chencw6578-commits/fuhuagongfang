@@ -2,7 +2,7 @@ export type Language = 'en' | 'zh';
 
 export type BlockColor = 'red' | 'blue' | 'green' | 'yellow';
 
-export type TerrainType = 'mult_x2' | 'gold_vein';
+export type TerrainType = 'mult_x2' | 'gold_vein' | 'repair' | 'barrier';
 
 export type TileEnchantment = 'bomb' | 'prism' | 'gilded' | 'glass';
 
@@ -12,7 +12,7 @@ export type Direction = 'up' | 'right' | 'down' | 'left';
 
 export type BlightKind = 'spore' | 'hive' | 'thorn';
 
-export type Faction = 'unit' | 'blight';
+export type Faction = 'unit' | 'blight' | 'rock';
 
 export type BossId =
   | 'blight_matriarch'
@@ -156,6 +156,8 @@ export interface TurnEndSummary {
   // Core Beacon: damage dealt this tick, and friendly units converted into blight
   coreDamage?: number;
   convertedCoords?: Coord[];
+  // Blight that crawled one step toward the Core (stage 4+ behavior)
+  movedCoords?: Coord[];
 }
 
 export interface CoreState {
