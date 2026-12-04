@@ -160,6 +160,10 @@ export interface TurnEndSummary {
   convertedCoords?: Coord[];
   // Blight that crawled one step toward the Core (stage 4+ behavior)
   movedCoords?: Coord[];
+  // Garrison auto-actions when the turn closes
+  garrisonKills?: number;
+  garrisonHits?: number;
+  garrisonScore?: number;
 }
 
 export interface CoreState {

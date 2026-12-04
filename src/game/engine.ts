@@ -429,7 +429,8 @@ export function populateStageBoard(
     let thornCount =
       boss?.id === 'thorn_carapace' ? 5 : stage >= 2 ? Math.min(4, stage - 1) : 0;
     if (affix?.id === 'thorn_tide') thornCount += 2;
-    const sporeCount = Math.min(13, 8 + stage);
+    // Garrison auto-kills add free output every turn — compensate with denser spore waves
+    const sporeCount = Math.min(16, 10 + stage);
     spawnBlightWave(board, sporeCount, hiveCount, thornCount, hiveHp, corePos);
   }
 
@@ -1590,6 +1591,78 @@ function applyTurnEndGravity(
   };
 }
 
+// Garrison auto-actions: when a turn closes, garrisoned units fire on their own so a
+// defensive board keeps producing output while the player's hand is spent.
+// Pulse Tower snipes the nearest Blight within its ray range (1 DMG);
+// Flank Sentinel bayonets one orthogonally-adjacent Blight (1 DMG);
+// Ram Titan / Blast Charge hold position.
+function performGarrisonActions(state: RunState, board: Board): { kills: number; hits: number } {
+  let kills = 0;
+  let hits = 0;
+
+  const garrison: Array<{ r: number; c: number; unitType: UnitType; level: number }> = [];
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      const cell = board[r][c];
+      if (cell?.faction === 'unit' && cell.unitType) {
+        garrison.push({
+          r,
+          c,
+          unitType: cell.unitType,
+          level: state.unitLevels[cell.unitType] || 1,
+        });
+      }
+    }
+  }
+
+  const strikeBlight = (nr: number, nc: number): boolean => {
+    const target = board[nr][nc];
+    if (!target || target.faction !== 'blight') return false;
+    hits += 1;
+    const hp = target.hp || 1;
+    if (hp <= 1) {
+      board[nr][nc] = null;
+      kills += 1;
+    } else {
+      board[nr][nc] = { ...target, hp: hp - 1 };
+    }
+    return true;
+  };
+
+  for (const g of garrison) {
+    const cell = board[g.r][g.c];
+    if (!cell || cell.faction !== 'unit') continue;
+
+    if (g.unitType === 'pulse') {
+      // Nearest Blight within Manhattan range, ties break toward smaller row/col
+      const range = getUnitStats('pulse', g.level).range;
+      let best: Coord | null = null;
+      let bestDist = Infinity;
+      for (let r = 0; r < GRID_SIZE; r += 1) {
+        for (let c = 0; c < GRID_SIZE; c += 1) {
+          if (board[r][c]?.faction !== 'blight') continue;
+          const dist = Math.abs(r - g.r) + Math.abs(c - g.c);
+          if (dist >= 1 && dist <= range && dist < bestDist) {
+            bestDist = dist;
+            best = { r, c };
+          }
+        }
+      }
+      if (best) strikeBlight(best.r, best.c);
+    } else if (g.unitType === 'flank') {
+      for (const d of ORTHO_DIRS) {
+        const nr = g.r + d.dr;
+        const nc = g.c + d.dc;
+        if (!inBounds(nr, nc)) continue;
+        if (strikeBlight(nr, nc)) break; // one bayonet strike per sentinel
+      }
+    }
+    // ram & blast hold position
+  }
+
+  return { kills, hits };
+}
+
 function finalizeTurnAdvanceIfEmpty(
   state: RunState,
   board: Board,
@@ -1606,6 +1679,9 @@ function finalizeTurnAdvanceIfEmpty(
   holdUsedThisTurn: boolean;
   swapsRemaining: number;
   turnEndSummary: TurnEndSummary | null;
+  garrisonKills: number;
+  garrisonHits: number;
+  garrisonScore: number;
 } {
   let turnsRemaining = state.turnsRemaining;
   let handForNext = nextHand;
@@ -1615,16 +1691,31 @@ function finalizeTurnAdvanceIfEmpty(
   let holdUsed = state.holdUsedThisTurn;
   let swapsRemaining = state.swapsRemaining;
   let turnEndSummary: TurnEndSummary | null = null;
+  let garrisonKills = 0;
+  let garrisonHits = 0;
+  let garrisonScore = 0;
 
   if (nextHand.every((p) => p.placed)) {
     turnsRemaining = Math.max(0, state.turnsRemaining - 1);
 
-    if (!purgedThisTurn) {
+    // Garrison fires first: a garrison kill keeps the combo chain alive.
+    const garrison = performGarrisonActions(state, board);
+    garrisonKills = garrison.kills;
+    garrisonHits = garrison.hits;
+
+    if (garrison.kills > 0) {
+      combo = combo + 1;
+    } else if (!purgedThisTurn) {
       if (state.relics.includes('combo_shield') && !shield && combo > 0) {
         shield = true;
       } else {
         combo = 0;
       }
+    }
+
+    if (garrison.kills > 0 || garrison.hits > 0) {
+      const mult = 1 + combo * 0.5 + state.stageArcMult;
+      garrisonScore = Math.round((garrison.kills * 70 + garrison.hits * 15) * mult);
     }
 
     purgedThisTurn = false;
@@ -1633,7 +1724,28 @@ function finalizeTurnAdvanceIfEmpty(
 
     if (turnsRemaining > 0) {
       handForNext = generateHand(state.stage, state.blockMods.mod_enchant_craft || 0, false);
-      turnEndSummary = applyTurnEndGravity(state, board, turnsRemaining, state.terrain);
+      const gravitySummary = applyTurnEndGravity(state, board, turnsRemaining, state.terrain);
+      if (garrison.kills > 0 || garrison.hits > 0) {
+        turnEndSummary = {
+          ...gravitySummary,
+          garrisonKills,
+          garrisonHits,
+          garrisonScore,
+        };
+      } else {
+        turnEndSummary = gravitySummary;
+      }
+    } else if (garrison.kills > 0 || garrison.hits > 0) {
+      turnEndSummary = {
+        infectedCoords: [],
+        blockedCoords: [],
+        gravityShifted: false,
+        overloadTriggered: countBlightCells(board) >= BLIGHT_OVERLOAD_LIMIT,
+        blightCountAfter: countBlightCells(board),
+        garrisonKills,
+        garrisonHits,
+        garrisonScore,
+      };
     }
   }
 
@@ -1646,6 +1758,9 @@ function finalizeTurnAdvanceIfEmpty(
     holdUsedThisTurn: holdUsed,
     swapsRemaining,
     turnEndSummary,
+    garrisonKills,
+    garrisonHits,
+    garrisonScore,
   };
 }
 
@@ -1683,7 +1798,10 @@ export function applyHoldAction(
   if (turnUpdate.turnEndSummary?.overloadTriggered) {
     phase = 'GAME_OVER';
     gameOverReason = 'blight_overload';
-  } else if (turnUpdate.turnsRemaining === 0 && state.stageScore < state.targetScore) {
+  } else if (
+    turnUpdate.turnsRemaining === 0 &&
+    state.stageScore + turnUpdate.garrisonScore < state.targetScore
+  ) {
     phase = 'GAME_OVER';
     gameOverReason = 'out_of_turns';
   } else if (
@@ -1708,6 +1826,8 @@ export function applyHoldAction(
       gameOverReason,
       heldTile: { ...targetTile, placed: false },
       hand: turnUpdate.hand,
+      stageScore: state.stageScore + turnUpdate.garrisonScore,
+      totalScore: state.totalScore + turnUpdate.garrisonScore,
       turnsRemaining: turnUpdate.turnsRemaining,
       combo: turnUpdate.combo,
       purgedThisTurn: turnUpdate.purgedThisTurn,
@@ -1789,6 +1909,10 @@ export function applyPlaceTile(
     state.comboShieldUsedThisStage
   );
 
+  // Garrison strikes at turn end also feed the stage score.
+  const finalStageScore = nextStageScore + turnUpdate.garrisonScore;
+  const finalTotalScore = nextTotalScore + turnUpdate.garrisonScore;
+
   // Fold the per-card Blight tick into the summary the canvas animates.
   const mergedSummary: TurnEndSummary | null =
     tickSummary.infectedCoords.length > 0 ||
@@ -1805,6 +1929,9 @@ export function applyPlaceTile(
             turnUpdate.turnEndSummary?.blightCountAfter ?? tickSummary.blightCountAfter,
           coreDamage: tickSummary.coreDamage,
           convertedCoords: tickSummary.convertedCoords,
+          garrisonKills: turnUpdate.garrisonKills,
+          garrisonHits: turnUpdate.garrisonHits,
+          garrisonScore: turnUpdate.garrisonScore,
         }
       : turnUpdate.turnEndSummary;
 
@@ -1818,7 +1945,7 @@ export function applyPlaceTile(
     phase = 'GAME_OVER';
     gameOverReason = 'blight_overload';
   } else if (turnUpdate.turnsRemaining === 0) {
-    if (nextStageScore < state.targetScore) {
+    if (finalStageScore < state.targetScore) {
       phase = 'GAME_OVER';
       gameOverReason = 'out_of_turns';
     }
@@ -1840,8 +1967,8 @@ export function applyPlaceTile(
       heldTile: nextHeldTile,
       holdUsedThisTurn: turnUpdate.holdUsedThisTurn,
       swapsRemaining: turnUpdate.swapsRemaining,
-      stageScore: nextStageScore,
-      totalScore: nextTotalScore,
+      stageScore: finalStageScore,
+      totalScore: finalTotalScore,
       turnsRemaining: turnUpdate.turnsRemaining,
       coins,
       combo: turnUpdate.combo,
@@ -1989,6 +2116,9 @@ export function applyDiscardTile(
             turnUpdate.turnEndSummary?.overloadTriggered || tickSummary.overloadTriggered,
           blightCountAfter:
             turnUpdate.turnEndSummary?.blightCountAfter ?? tickSummary.blightCountAfter,
+          garrisonKills: turnUpdate.garrisonKills,
+          garrisonHits: turnUpdate.garrisonHits,
+          garrisonScore: turnUpdate.garrisonScore,
         }
       : turnUpdate.turnEndSummary;
 
@@ -2001,7 +2131,10 @@ export function applyDiscardTile(
   } else if (mergedSummary?.overloadTriggered) {
     phase = 'GAME_OVER';
     gameOverReason = 'blight_overload';
-  } else if (turnUpdate.turnsRemaining === 0 && state.stageScore < state.targetScore) {
+  } else if (
+    turnUpdate.turnsRemaining === 0 &&
+    state.stageScore + turnUpdate.garrisonScore < state.targetScore
+  ) {
     phase = 'GAME_OVER';
     gameOverReason = 'out_of_turns';
   } else if (
@@ -2021,6 +2154,8 @@ export function applyDiscardTile(
       gameOverReason,
       hand: turnUpdate.hand,
       coins: state.coins + goldEarned,
+      stageScore: state.stageScore + turnUpdate.garrisonScore,
+      totalScore: state.totalScore + turnUpdate.garrisonScore,
       turnsRemaining: turnUpdate.turnsRemaining,
       combo: turnUpdate.combo,
       purgedThisTurn: turnUpdate.purgedThisTurn,

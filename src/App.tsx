@@ -394,28 +394,45 @@ export default function App() {
   const triggerTurnEndCue = useCallback(
     (summary: TurnEndSummary | null) => {
       if (!summary) return;
+      const garrisonActed = (summary.garrisonKills ?? 0) + (summary.garrisonHits ?? 0) > 0;
       if (
         summary.infectedCoords.length === 0 &&
         summary.blockedCoords.length === 0 &&
-        !summary.gravityShifted
+        !summary.gravityShifted &&
+        !garrisonActed
       ) {
         return;
       }
       window.setTimeout(() => {
         AudioManager.playBossEffect();
-        const label = summary.gravityShifted
-          ? t(
-              lang,
-              `Gale Shift ↓ · Blight +${summary.infectedCoords.length}`,
-              `狂风吹移 ↓ · 腐化蔓延 +${summary.infectedCoords.length}`
-            )
-          : summary.infectedCoords.length > 0
-          ? t(
-              lang,
-              `Blight Spread +${summary.infectedCoords.length}`,
-              `腐化蔓延 +${summary.infectedCoords.length}`
-            )
-          : t(lang, 'Shields Held!', '护盾成功阻挡蔓延!');
+        let label: string;
+        if ((summary.garrisonKills ?? 0) > 0) {
+          label = t(
+            lang,
+            `Garrison Volley · ${summary.garrisonKills} kill(s) +${summary.garrisonScore} pts`,
+            `驻防齐射 · 击杀×${summary.garrisonKills} +${summary.garrisonScore}分`
+          );
+        } else if (summary.gravityShifted) {
+          label = t(
+            lang,
+            `Gale Shift ↓ · Blight +${summary.infectedCoords.length}`,
+            `狂风吹移 ↓ · 腐化蔓延 +${summary.infectedCoords.length}`
+          );
+        } else if (summary.infectedCoords.length > 0) {
+          label = t(
+            lang,
+            `Blight Spread +${summary.infectedCoords.length}`,
+            `腐化蔓延 +${summary.infectedCoords.length}`
+          );
+        } else if ((summary.garrisonHits ?? 0) > 0) {
+          label = t(
+            lang,
+            `Garrison Volley · ${summary.garrisonHits} hit(s)`,
+            `驻防齐射 · 压制×${summary.garrisonHits}`
+          );
+        } else {
+          label = t(lang, 'Shields Held!', '护盾成功阻挡蔓延!');
+        }
         showTurnCueBanner(label, summary.infectedCoords.length > 0);
       }, 320);
     },
@@ -672,7 +689,9 @@ export default function App() {
         turnEndSummary &&
         ((turnEndSummary.coreDamage ?? 0) > 0 ||
           turnEndSummary.infectedCoords.length >= 2 ||
-          turnEndSummary.gravityShifted)
+          turnEndSummary.gravityShifted ||
+          (turnEndSummary.garrisonKills ?? 0) > 0 ||
+          (turnEndSummary.garrisonHits ?? 0) > 0)
       ) {
         triggerTurnEndCue(turnEndSummary);
       }
