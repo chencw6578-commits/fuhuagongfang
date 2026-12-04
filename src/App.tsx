@@ -1279,6 +1279,20 @@ export default function App() {
         </span>
       );
     }
+    if (relicId === 'blight_samples') {
+      return (
+        <span className="ml-2 font-mono-num font-bold text-emerald-400">
+          {run.purgeCounter % 10}/10
+        </span>
+      );
+    }
+    if (relicId === 'siege_drills' && run.crushesThisRun > 0) {
+      return (
+        <span className="ml-2 font-mono-num font-bold text-amber-400">
+          +{run.crushesThisRun * 8}
+        </span>
+      );
+    }
     return null;
   };
 

@@ -52,6 +52,10 @@ export const ItemIcon: React.FC<ItemIconProps> = ({ id, className = 'w-5 h-5' })
       return <Sparkles className={`${className} text-blue-600`} />;
     case 'solar_echo':
       return <ArrowRight className={`${className} text-amber-600 stroke-[2.5]`} />;
+    case 'blight_samples':
+      return <Sparkles className={`${className} text-emerald-600`} />;
+    case 'siege_drills':
+      return <Bomb className={`${className} text-amber-600`} />;
     case 'extra_swap':
       return <ArrowLeftRight className={`${className} text-sky-600`} />;
     case 'single_bomb':

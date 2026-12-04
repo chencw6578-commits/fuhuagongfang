@@ -82,6 +82,8 @@ export const ALL_RELIC_IDS: RelicId[] = [
   'bastion_plate',
   'cobalt_prism',
   'solar_echo',
+  'blight_samples',
+  'siege_drills',
 ];
 
 export const RARE_RELIC_IDS: RelicId[] = [
@@ -91,6 +93,8 @@ export const RARE_RELIC_IDS: RelicId[] = [
   'midas_touch',
   'cross_bomb',
   'cobalt_prism',
+  'blight_samples',
+  'siege_drills',
 ];
 
 export const ALL_CONSUMABLE_IDS: ConsumableId[] = [

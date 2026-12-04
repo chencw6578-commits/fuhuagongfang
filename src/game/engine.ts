@@ -615,6 +615,8 @@ function simulateCombatPlacement(
   newCombo: number;
   newPurgeCounter: number;
   fullPurgeTriggered: boolean;
+  growthBonusGain: number;
+  crushesGain: number;
 } {
   const hasWallAnchor = state.relics.includes('wall_anchor');
   const hasBastionPlate = state.relics.includes('bastion_plate');
@@ -912,6 +914,8 @@ function simulateCombatPlacement(
       newCombo: state.combo,
       newPurgeCounter: state.purgeCounter,
       fullPurgeTriggered: false,
+      growthBonusGain: 0,
+      crushesGain: 0,
     };
   }
 
@@ -922,6 +926,22 @@ function simulateCombatPlacement(
 
   let runningBase = 0;
   let runningMult = Number((1 + newCombo * 0.5 + state.stageArcMult).toFixed(2));
+
+  // Growth relics: the permanent run-long stockpile applies to every scoring action
+  let growthBonusGain = 0;
+  let crushesGain = 0;
+  if (state.growthBaseBonus > 0) {
+    runningBase += state.growthBaseBonus;
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Growth Stockpile',
+      labelZh: '成长储备',
+      valueText: `+${state.growthBaseBonus}`,
+      runningBase,
+      runningMult,
+      accentColor: '#F59E0B',
+    });
+  }
 
   // Base damage/purge points
   if (purgedCount > 0) {
@@ -967,6 +987,25 @@ function simulateCombatPlacement(
     });
   }
 
+  if (state.relics.includes('blight_samples') && purgedCount > 0) {
+    const milestones = Math.floor(newPurgeCounter / 10) - Math.floor(state.purgeCounter / 10);
+    if (milestones > 0) {
+      const sampleGain = milestones * 15;
+      growthBonusGain += sampleGain;
+      runningBase += sampleGain;
+      scoreSteps.push({
+        id: nextUid('step'),
+        labelEn: 'Blight Samples',
+        labelZh: '净化样本',
+        valueText: `+${sampleGain}`,
+        runningBase,
+        runningMult,
+        accentColor: '#12C482',
+        relicId: 'blight_samples',
+      });
+    }
+  }
+
   if (hivesDestroyed > 0) {
     const hivePts = hivesDestroyed * 250;
     runningBase += hivePts;
@@ -996,6 +1035,23 @@ function simulateCombatPlacement(
       runningBase,
       runningMult,
       accentColor: '#D97706',
+    });
+  }
+
+  if (state.relics.includes('siege_drills') && wallCrushCount > 0) {
+    crushesGain = wallCrushCount;
+    const drillGain = wallCrushCount * 8;
+    growthBonusGain += drillGain;
+    runningBase += drillGain;
+    scoreSteps.push({
+      id: nextUid('step'),
+      labelEn: 'Siege Drills',
+      labelZh: '围城钻机',
+      valueText: `+${drillGain}`,
+      runningBase,
+      runningMult,
+      accentColor: '#D97706',
+      relicId: 'siege_drills',
     });
   }
 
@@ -1311,6 +1367,8 @@ function simulateCombatPlacement(
     newCombo,
     newPurgeCounter,
     fullPurgeTriggered,
+    growthBonusGain,
+    crushesGain,
   };
 }
 
@@ -1875,6 +1933,8 @@ export function applyPlaceTile(
   let coins = state.coins + evalRes.goldEarned;
   let newCombo = evalRes.newCombo;
   let purgedThisTurn = state.purgedThisTurn;
+  const growthBaseBonus = state.growthBaseBonus + evalRes.growthBonusGain;
+  const crushesThisRun = state.crushesThisRun + evalRes.crushesGain;
 
   if (terrain[r]?.[c] === 'gold_vein') {
     terrain[r][c] = null;
@@ -1976,6 +2036,8 @@ export function applyPlaceTile(
       comboShieldUsedThisStage: turnUpdate.comboShieldUsedThisStage,
       purgeCounter,
       stageArcMult,
+      growthBaseBonus,
+      crushesThisRun,
       gameOverReason,
     },
     feedback: evalRes.feedback,
@@ -2334,6 +2396,8 @@ export function createNewRun(luckyStart = false): RunState {
     comboShieldUsedThisStage: false,
     purgeCounter: 0,
     stageArcMult: 0,
+    crushesThisRun: 0,
+    growthBaseBonus: 0,
     reviveUsed: false,
     extraTurnsUsedThisStage: false,
     shopOfferings: [],

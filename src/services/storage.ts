@@ -51,6 +51,9 @@ export function loadRunState(): RunState | null {
         if (!parsed.unitLevels[id]) parsed.unitLevels[id] = 1;
       }
     }
+    // Migrate saves created before growth relics existed
+    if (typeof parsed.crushesThisRun !== 'number') parsed.crushesThisRun = 0;
+    if (typeof parsed.growthBaseBonus !== 'number') parsed.growthBaseBonus = 0;
     // Migrate saves created before the Core Beacon existed
     if (
       !parsed.core ||

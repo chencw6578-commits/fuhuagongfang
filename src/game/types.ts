@@ -68,7 +68,9 @@ export type RelicId =
   | 'cross_bomb'
   | 'bastion_plate'
   | 'cobalt_prism'
-  | 'solar_echo';
+  | 'solar_echo'
+  | 'blight_samples'
+  | 'siege_drills';
 
 export type ConsumableId = 'extra_swap' | 'single_bomb' | 'reroll_hand' | 'core_repair';
 
@@ -199,6 +201,9 @@ export interface RunState {
   comboShieldUsedThisStage: boolean;
   purgeCounter: number;
   stageArcMult: number;
+  // Growth relics: run-long permanent counters (never reset between stages)
+  crushesThisRun: number;
+  growthBaseBonus: number;
   reviveUsed: boolean;
   extraTurnsUsedThisStage: boolean;
   shopOfferings: ShopCard[];

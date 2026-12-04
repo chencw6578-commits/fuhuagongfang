@@ -238,6 +238,20 @@ export const RELIC_COPY: Record<RelicId, ItemCopy> = {
     descZh: '重锤推土机推动射程增至 5 格，触发撞墙碾压时额外 +250 基础分与 +0.5× 倍率。',
     rarity: 'common',
   },
+  blight_samples: {
+    nameEn: 'Blight Samples',
+    nameZh: '净化样本',
+    descEn: 'Every 10 purge deployments permanently grants +15 Base Score for the rest of the run (stacks forever).',
+    descZh: '每累计 10 次净化行动，本局剩余时间永久 +15 基础分（可无限叠加）。',
+    rarity: 'rare',
+  },
+  siege_drills: {
+    nameEn: 'Siege Drills',
+    nameZh: '围城钻机',
+    descEn: 'Every Wall Crush permanently grants +8 Base Score for the rest of the run (stacks forever).',
+    descZh: '每次撞墙碾压，本局剩余时间永久 +8 基础分（可无限叠加）。',
+    rarity: 'rare',
+  },
 };
 
 export const CONSUMABLE_COPY: Record<ConsumableId, ItemCopy> = {
