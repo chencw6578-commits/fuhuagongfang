@@ -162,10 +162,58 @@ export interface TurnEndSummary {
   convertedCoords?: Coord[];
   // Blight that crawled one step toward the Core (stage 4+ behavior)
   movedCoords?: Coord[];
-  // Garrison auto-actions when the turn closes
+  // Garrison auto-actions
   garrisonKills?: number;
   garrisonHits?: number;
   garrisonScore?: number;
+}
+
+// ==========================================================================
+// WAVE DEFENSE MODEL
+// ==========================================================================
+
+export type WavePhase = 'DEPLOY' | 'ASSAULT' | 'WAVE_CLEAR' | 'STAGE_CLEAR';
+
+export interface DeployBudget {
+  energy: number;
+  maxEnergy: number;
+  carryoverCap: number;
+}
+
+// A single deterministic enemy action, shown to the player before combat.
+export interface EnemyIntent {
+  id: string;
+  origin: Coord;
+  target: Coord;
+  kind: 'advance' | 'strike_unit' | 'strike_core' | 'spawn' | 'boss';
+  dmg?: number;
+}
+
+export interface WaveState {
+  index: number; // 1-based
+  total: number;
+  phase: WavePhase;
+  budget: DeployBudget;
+  intents: EnemyIntent[];
+  kills: number;
+  coreDamage: number;
+}
+
+// One frame of the assault resolution, for sequential UI playback.
+export interface AssaultEvent {
+  kind: 'advance' | 'strike_unit' | 'strike_core' | 'spawn';
+  from: Coord;
+  to: Coord;
+  dmg?: number;
+  killedUnit?: boolean;
+}
+
+export interface AssaultResult {
+  nextState: RunState;
+  events: AssaultEvent[];
+  coreDamage: number;
+  waveCleared: boolean;
+  stageCleared: boolean;
 }
 
 export interface CoreState {
@@ -180,17 +228,15 @@ export interface RunState {
   board: Board;
   terrain: TerrainGrid;
   core: CoreState;
-  hand: HandTile[];
-  heldTile: HandTile | null;
-  holdUsedThisTurn: boolean;
+  // Persistent unit templates (4 unit types). Not consumed — energy gates deployment.
+  loadout: HandTile[];
   swapsRemaining: number;
   stage: number;
   boss: BossState | null;
+  wave: WaveState;
+  // War merit — no longer a pass gate; converts to gold / star rating.
   stageScore: number;
   totalScore: number;
-  targetScore: number;
-  turnsRemaining: number;
-  maxTurns: number;
   coins: number;
   combo: number;
   purgedThisTurn: boolean;
@@ -205,13 +251,12 @@ export interface RunState {
   crushesThisRun: number;
   growthBaseBonus: number;
   reviveUsed: boolean;
-  extraTurnsUsedThisStage: boolean;
+  stageStars: 0 | 1 | 2 | 3;
   shopOfferings: ShopCard[];
   shopRerollUsedPaid: boolean;
   shopRerollUsedAd: boolean;
   shopTakeAllUsed: boolean;
-  earlyClearDismissed: boolean;
-  gameOverReason: 'no_moves' | 'out_of_turns' | 'blight_overload' | 'core_breached' | null;
+  gameOverReason: 'blight_overload' | 'core_breached' | null;
 }
 
 export interface PersistentStats {

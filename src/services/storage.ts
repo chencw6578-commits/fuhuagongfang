@@ -3,7 +3,8 @@ import { createCoreState } from '../game/engine';
 import { getStageCorePos } from '../game/stageThemes';
 import { PersistentStats, RunState } from '../game/types';
 
-const RUN_STORAGE_KEY = 'block_rogue_siege_run_v3';
+// v4: wave-defense structure (loadout + wave state). Older saves are dropped.
+const RUN_STORAGE_KEY = 'block_rogue_siege_run_v4';
 const STATS_STORAGE_KEY = 'block_rogue_stats_v1';
 
 export const DEFAULT_STATS: PersistentStats = {
@@ -37,11 +38,14 @@ export function loadRunState(): RunState | null {
     if (parsed.phase !== 'PLAYING' && parsed.phase !== 'SHOP') {
       return null;
     }
+    // Wave-defense saves must carry a valid wave state.
+    if (!parsed.wave || typeof parsed.wave.index !== 'number') {
+      return null;
+    }
     if (!Array.isArray(parsed.terrain) || parsed.terrain.length !== 7) {
       parsed.terrain = Array.from({ length: 7 }, () => Array.from({ length: 7 }, () => null));
     }
-    if (parsed.heldTile === undefined) parsed.heldTile = null;
-    if (parsed.holdUsedThisTurn === undefined) parsed.holdUsedThisTurn = false;
+    if (!Array.isArray(parsed.loadout)) return null;
     if (parsed.swapsRemaining === undefined) parsed.swapsRemaining = 1;
     if (parsed.boss === undefined) parsed.boss = null;
     if (!parsed.unitLevels) {
@@ -51,9 +55,9 @@ export function loadRunState(): RunState | null {
         if (!parsed.unitLevels[id]) parsed.unitLevels[id] = 1;
       }
     }
-    // Migrate saves created before growth relics existed
     if (typeof parsed.crushesThisRun !== 'number') parsed.crushesThisRun = 0;
     if (typeof parsed.growthBaseBonus !== 'number') parsed.growthBaseBonus = 0;
+    if (typeof parsed.stageStars !== 'number') parsed.stageStars = 0;
     // Migrate saves created before the Core Beacon existed
     if (
       !parsed.core ||

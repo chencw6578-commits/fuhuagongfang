@@ -63,6 +63,14 @@ export const UNIT_SPECS: Record<UnitType, UnitSpec> = {
 
 export const BLOCK_COLORS: BlockColor[] = ['red', 'blue', 'green', 'yellow'];
 
+// Energy cost per deployment. Telemetry: 6 energy ≈ 3 two-cost units per wave.
+export const UNIT_ENERGY_COST: Record<UnitType, number> = {
+  flank: 2,
+  pulse: 2,
+  ram: 3,
+  blast: 2,
+};
+
 export const ALL_ENCHANTMENTS: TileEnchantment[] = ['bomb', 'gilded', 'glass', 'prism'];
 
 export const ALL_BOSS_IDS: BossId[] = [

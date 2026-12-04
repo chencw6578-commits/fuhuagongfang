@@ -38,33 +38,35 @@ import { UnitSilhouetteSvg } from './components/UnitGlyph';
 import { ALL_UNIT_TYPES } from './game/catalog';
 import {
   advanceToNextStage,
-  applyHoldAction,
+  advanceWave,
+  applyDeployUnit,
   applyMergeUnits,
-  applyDiscardTile,
-  applyPlaceTile,
   applyReviveBlast,
   applySingleBomb,
   applySwapCells,
   BLIGHT_OVERLOAD_LIMIT,
+  canAffordUnit,
   canPlaceTileAt,
   canSwapCells,
   claimShopCard,
   cloneBoard,
+  computeEnemyIntents,
   countBlightCells,
   createNewRun,
   evaluatePlacePreview,
-  generateHand,
   generateShopOfferings,
-  getNextTurnThreatCoords,
+  getUnitEnergyCost,
   getUnitStats,
-  hasAnyValidMove,
   MAX_CONSUMABLES,
   MAX_RELICS,
   nextUid,
+  rateStage,
   rotateDirection,
+  startAssault,
   transitionToShop,
 } from './game/engine';
 import { getStageAffix, getStageTheme } from './game/stageThemes';
+import { getTotalWaves, getWavePlan } from './game/wavePlan';
 import {
   BLOCK_MOD_COPY,
   BOSS_COPY,
@@ -89,6 +91,7 @@ import {
   ScoreStep,
   ShopCard,
   TurnEndSummary,
+  UnitType,
 } from './game/types';
 import { ActiveAdOverlay, AdManager } from './services/adManager';
 import { AudioManager } from './services/audioManager';
@@ -471,20 +474,16 @@ export default function App() {
     setRun((prev) => {
       if (prev.phase !== 'PLAYING') return prev;
       let rotated = false;
-      const nextHand = prev.hand.map((item) => {
-        if (item.uid === tileUid && !item.placed && item.unitType === 'ram') {
+      const loadout = prev.loadout.map((item) => {
+        if (item.uid === tileUid && item.unitType === 'ram') {
           rotated = true;
           return { ...item, direction: rotateDirection(item.direction) };
         }
         return item;
       });
-      const nextHeld =
-        prev.heldTile && prev.heldTile.uid === tileUid && prev.heldTile.unitType === 'ram'
-          ? { ...prev.heldTile, direction: rotateDirection(prev.heldTile.direction) }
-          : prev.heldTile;
-      if (!rotated && nextHeld === prev.heldTile) return prev;
+      if (!rotated) return prev;
       AudioManager.playPickup();
-      return { ...prev, hand: nextHand, heldTile: nextHeld };
+      return { ...prev, loadout };
     });
   }, []);
 
@@ -492,165 +491,65 @@ export default function App() {
     setRun((prev) => {
       if (prev.phase !== 'PLAYING') return prev;
       let changed = false;
-      const nextHand = prev.hand.map((item) => {
-        if (item.uid === tileUid && !item.placed && item.unitType === 'ram' && item.direction !== dir) {
+      const loadout = prev.loadout.map((item) => {
+        if (item.uid === tileUid && item.unitType === 'ram' && item.direction !== dir) {
           changed = true;
           return { ...item, direction: dir };
         }
         return item;
       });
-      const nextHeld =
-        prev.heldTile &&
-        prev.heldTile.uid === tileUid &&
-        prev.heldTile.unitType === 'ram' &&
-        prev.heldTile.direction !== dir
-          ? { ...prev.heldTile, direction: dir }
-          : prev.heldTile;
-      if (!changed && nextHeld === prev.heldTile) return prev;
+      if (!changed) return prev;
       AudioManager.playPickup();
-      return { ...prev, hand: nextHand, heldTile: nextHeld };
+      return { ...prev, loadout };
     });
   }, []);
 
-  const handleHoldTile = useCallback(
-    (handTileUid: string) => {
-      const prev = runStateRef.current;
-      const res = applyHoldAction(prev, handTileUid);
-      if (!res) {
-        AudioManager.playInvalid();
-        return;
-      }
-      AudioManager.playHold();
-      setRun(res.nextState);
-      if (
-        res.turnEndSummary &&
-        (res.turnEndSummary.infectedCoords.length > 0 ||
-          res.turnEndSummary.blockedCoords.length > 0 ||
-          res.turnEndSummary.gravityShifted)
-      ) {
-        canvasRef.current?.playSpreadSequence(
-          prev.board,
-          res.nextState.board,
-          res.turnEndSummary
-        );
-      }
-      triggerTurnEndCue(res.turnEndSummary);
-      if (res.nextState.phase === 'GAME_OVER') {
-        window.setTimeout(() => AudioManager.playGameOver(), 260);
-      }
-      setSelectedTileUid(null);
-      setHoverCoord(null);
-    },
-    [triggerTurnEndCue]
-  );
-
-  const handleDiscardTile = useCallback(
-    (handTileUid: string) => {
-      const prev = runStateRef.current;
-      const res = applyDiscardTile(prev, handTileUid);
-      if (!res) {
-        AudioManager.playInvalid();
-        return;
-      }
-      AudioManager.playHold();
-      setRun(res.nextState);
-      if (
-        res.turnEndSummary &&
-        (res.turnEndSummary.infectedCoords.length > 0 ||
-          res.turnEndSummary.blockedCoords.length > 0 ||
-          res.turnEndSummary.gravityShifted ||
-          (res.turnEndSummary.coreDamage ?? 0) > 0 ||
-          (res.turnEndSummary.convertedCoords?.length ?? 0) > 0)
-      ) {
-        canvasRef.current?.playSpreadSequence(
-          prev.board,
-          res.nextState.board,
-          res.turnEndSummary
-        );
-      }
-      triggerTurnEndCue(res.turnEndSummary);
-      if (res.nextState.phase === 'GAME_OVER') {
-        window.setTimeout(() => AudioManager.playGameOver(), 260);
-      }
-      setSelectedTileUid(null);
-      setHoverCoord(null);
-    },
-    [triggerTurnEndCue]
-  );
-
-  const handleHoldSlotClick = useCallback(() => {
-    if (run.phase !== 'PLAYING' || bombTargeting) return;
-    setSwapMode(false);
-    setSwapSource(null);
-    if (selectedTileUid && run.hand.some((p) => p.uid === selectedTileUid && !p.placed)) {
-      handleHoldTile(selectedTileUid);
-      return;
-    }
-    if (run.heldTile) {
-      setSelectedTileUid((prev) => (prev === run.heldTile?.uid ? null : run.heldTile!.uid));
-    }
-  }, [bombTargeting, handleHoldTile, run.hand, run.heldTile, run.phase, selectedTileUid]);
-
   const executePlacement = useCallback(
-    (tileUid: string, r: number, c: number, dirOverride?: Direction) => {
+    (unitType: UnitType, r: number, c: number, dirOverride?: Direction) => {
       const prev = runStateRef.current;
-      if (prev.phase !== 'PLAYING') return;
-
-      let stateForPlace = prev;
-      if (dirOverride) {
-        stateForPlace = {
-          ...prev,
-          hand: prev.hand.map((item) =>
-            item.uid === tileUid && item.unitType === 'ram'
-              ? { ...item, direction: dirOverride }
-              : item
-          ),
-          heldTile:
-            prev.heldTile && prev.heldTile.uid === tileUid && prev.heldTile.unitType === 'ram'
-              ? { ...prev.heldTile, direction: dirOverride }
-              : prev.heldTile,
-        };
+      if (prev.phase !== 'PLAYING' || prev.wave.phase !== 'DEPLOY') return;
+      if (!canAffordUnit(prev, unitType)) {
+        AudioManager.playInvalid();
+        return;
+      }
+      if (!canPlaceTileAt(prev.board, r, c, prev.core)) {
+        AudioManager.playInvalid();
+        return;
       }
 
-      const placedTile =
-        stateForPlace.heldTile?.uid === tileUid && !stateForPlace.heldTile.placed
-          ? stateForPlace.heldTile
-          : stateForPlace.hand.find((p) => p.uid === tileUid && !p.placed) ?? null;
-      if (!placedTile) return;
-
-      const preBoard = cloneBoard(stateForPlace.board);
-      const hasWallAnchor = stateForPlace.relics.includes('wall_anchor');
-      const hasSolarEcho = stateForPlace.relics.includes('solar_echo');
-      const pulseRange = (stateForPlace.unitLevels.pulse || 1) >= 2 ? 2 : 1;
+      const preBoard = cloneBoard(prev.board);
+      const template = prev.loadout.find((t) => t.unitType === unitType);
+      const direction = dirOverride ?? template?.direction ?? 'up';
+      const enchant = template?.enchant;
+      const hasWallAnchor = prev.relics.includes('wall_anchor');
+      const hasSolarEcho = prev.relics.includes('solar_echo');
+      const pulseRange = (prev.unitLevels.pulse || 1) >= 2 ? 2 : 1;
 
       const flankBeams =
-        placedTile.unitType === 'flank'
-          ? computeFlankBeams(preBoard, r, c, hasWallAnchor)
-          : [];
+        unitType === 'flank' ? computeFlankBeams(preBoard, r, c, hasWallAnchor) : [];
       const ramStep =
-        placedTile.unitType === 'ram'
-          ? computeRamStep(preBoard, r, c, placedTile.direction, hasSolarEcho)
+        unitType === 'ram'
+          ? computeRamStep(preBoard, r, c, direction, hasSolarEcho)
           : undefined;
-      // Display-only crush damage (mirrors engine formula: crushDmg + prism + solar echo)
       const crushDamage =
-        placedTile.unitType === 'ram'
-          ? getUnitStats('ram', stateForPlace.unitLevels.ram || 1).crushDmg +
-            (placedTile.enchant === 'prism' ? 1 : 0) +
+        unitType === 'ram'
+          ? getUnitStats('ram', prev.unitLevels.ram || 1).crushDmg +
+            (enchant === 'prism' ? 1 : 0) +
             (hasSolarEcho ? 1 : 0)
           : undefined;
 
-      const result = applyPlaceTile(stateForPlace, tileUid, r, c);
+      const result = applyDeployUnit(prev, unitType, r, c, direction);
       if (!result) {
         AudioManager.playInvalid();
         return;
       }
 
-      const { nextState, feedback, turnEndSummary } = result;
+      const { nextState, feedback } = result;
       AudioManager.playPlace();
       setRun(nextState);
 
       const blastCenters: Coord[] = [];
-      if (placedTile.unitType === 'blast') {
+      if (unitType === 'blast') {
         blastCenters.push({ r, c });
       } else if (feedback && feedback.enchantBombCoords.length > 0) {
         blastCenters.push({ r, c });
@@ -661,10 +560,10 @@ export default function App() {
 
       canvasRef.current?.playCombatSequence({
         id: nextUid('anim'),
-        unitType: placedTile.unitType,
+        unitType,
         origin: { r, c },
-        direction: placedTile.direction,
-        enchant: placedTile.enchant,
+        direction,
+        enchant,
         pulseRange,
         preBoard,
         postBoard: nextState.board,
@@ -674,7 +573,7 @@ export default function App() {
         killCoords: feedback?.purgedCoords ?? [],
         damageCoords: feedback?.damagedCoords ?? [],
         blastCenters,
-        turnEndSummary,
+        turnEndSummary: null,
         totalPoints: feedback?.totalPoints ?? 10,
         wallCrushCount: feedback?.wallCrushCount ?? 0,
         fullPurgeTriggered: feedback?.fullPurgeTriggered ?? false,
@@ -684,48 +583,58 @@ export default function App() {
         emitClearFeedbackEffects(feedback, nextState.combo);
       }
 
-      // Per-card Blight ticks are frequent: only surface a banner when it matters
-      if (
-        turnEndSummary &&
-        ((turnEndSummary.coreDamage ?? 0) > 0 ||
-          turnEndSummary.infectedCoords.length >= 2 ||
-          turnEndSummary.gravityShifted ||
-          (turnEndSummary.garrisonKills ?? 0) > 0 ||
-          (turnEndSummary.garrisonHits ?? 0) > 0)
-      ) {
-        triggerTurnEndCue(turnEndSummary);
-      }
-
-      if (nextState.phase === 'GAME_OVER') {
-        window.setTimeout(() => AudioManager.playGameOver(), 340);
-      } else if (
-        nextState.turnsRemaining === 0 &&
-        nextState.stageScore >= nextState.targetScore
-      ) {
-        const tallyDelay = feedback
-          ? Math.max(760, feedback.scoreSteps.length * 165 + 340)
-          : 520;
-        stageTransitionTimerRef.current = window.setTimeout(() => {
-          setRun((latest) => {
-            if (latest.phase !== 'PLAYING' || latest.turnsRemaining !== 0) return latest;
-            clearTallyTimers();
-            setActiveTally(null);
-            const { nextState: shopState, stageGoldBonus: bonus } = transitionToShop(
-              latest,
-              false
-            );
-            setStageGoldBonus(bonus);
-            AudioManager.playStageClear();
-            return shopState;
-          });
-        }, tallyDelay);
-      }
-
       setSelectedTileUid(null);
       setHoverCoord(null);
     },
-    [clearTallyTimers, emitClearFeedbackEffects, triggerTurnEndCue]
+    [emitClearFeedbackEffects]
   );
+
+  const handleStartAssault = useCallback(() => {
+    const prev = runStateRef.current;
+    if (prev.phase !== 'PLAYING' || prev.wave.phase !== 'DEPLOY') return;
+    const preBoard = cloneBoard(prev.board);
+    const res = startAssault(prev);
+    const nextState = res.nextState;
+    AudioManager.playBossEffect();
+    triggerShake(res.coreDamage > 0 ? 'hard' : 'normal');
+    setRun(nextState);
+
+    const moves = res.events.filter((e) => e.kind === 'advance').map((e) => e.to);
+    canvasRef.current?.playSpreadSequence(preBoard, nextState.board, {
+      infectedCoords: moves,
+      blockedCoords: [],
+      gravityShifted: false,
+      overloadTriggered: nextState.gameOverReason === 'blight_overload',
+      blightCountAfter: countBlightCells(nextState.board),
+      coreDamage: res.coreDamage,
+      movedCoords: moves,
+      convertedCoords: res.events.filter((e) => e.killedUnit).map((e) => e.to),
+    });
+
+    setSelectedTileUid(null);
+    setHoverCoord(null);
+
+    if (nextState.phase === 'GAME_OVER') {
+      window.setTimeout(() => AudioManager.playGameOver(), 460);
+      return;
+    }
+
+    if (res.stageCleared) {
+      stageTransitionTimerRef.current = window.setTimeout(() => {
+        setRun((latest) => {
+          if (latest.phase !== 'PLAYING') return latest;
+          const { nextState: shopState, stageGoldBonus: bonus } = transitionToShop(latest, false);
+          setStageGoldBonus(bonus);
+          AudioManager.playStageClear();
+          return shopState;
+        });
+      }, 900);
+    } else if (res.waveCleared) {
+      stageTransitionTimerRef.current = window.setTimeout(() => {
+        setRun((latest) => (latest.phase === 'PLAYING' ? advanceWave(latest) : latest));
+      }, 900);
+    }
+  }, [triggerShake]);
 
   const isDragActive = dragSession !== null;
 
@@ -753,18 +662,9 @@ export default function App() {
       dragRef.current = updated;
       setDragSession(updated);
       if (moved) {
-        const overHold =
-          !current.isFromHold &&
-          !runStateRef.current.holdUsedThisTurn &&
-          isPointOverHoldSlot(e.clientX, e.clientY);
-        setHoldHovered(overHold);
-        if (overHold) {
-          setHoverCoord(null);
-        } else {
-          const coord =
-            canvasRef.current?.clientToGridCoord(e.clientX, e.clientY, current.isTouch) ?? null;
-          setHoverCoord(coord);
-        }
+        const coord =
+          canvasRef.current?.clientToGridCoord(e.clientX, e.clientY, current.isTouch) ?? null;
+        setHoverCoord(coord);
       }
     };
 
@@ -773,20 +673,9 @@ export default function App() {
       dragRef.current = null;
       setDragSession(null);
       setHoverCoord(null);
-      setHoldHovered(false);
       if (!current) return;
 
       if (!current.moved) {
-        const curRun = runStateRef.current;
-        if (
-          current.isFromHold &&
-          selectedTileUid &&
-          !curRun.holdUsedThisTurn &&
-          curRun.hand.some((p) => p.uid === selectedTileUid && !p.placed)
-        ) {
-          handleHoldTile(selectedTileUid);
-          return;
-        }
         setSwapMode(false);
         setSwapSource(null);
         if (selectedTileUid === current.tile.uid && current.tile.unitType === 'ram') {
@@ -797,19 +686,10 @@ export default function App() {
         return;
       }
 
-      if (
-        !current.isFromHold &&
-        !runStateRef.current.holdUsedThisTurn &&
-        isPointOverHoldSlot(e.clientX, e.clientY)
-      ) {
-        handleHoldTile(current.tile.uid);
-        return;
-      }
-
       const coord =
         canvasRef.current?.clientToGridCoord(e.clientX, e.clientY, current.isTouch) ?? null;
       if (coord && canPlaceTileAt(runStateRef.current.board, coord.r, coord.c, runStateRef.current.core)) {
-        executePlacement(current.tile.uid, coord.r, coord.c);
+        executePlacement(current.tile.unitType, coord.r, coord.c);
       } else {
         AudioManager.playInvalid();
       }
@@ -823,22 +703,19 @@ export default function App() {
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [
-    executePlacement,
-    handleHoldTile,
-    handleRotateTile,
-    isDragActive,
-    isPointOverHoldSlot,
-    selectedTileUid,
-  ]);
+  }, [executePlacement, handleRotateTile, isDragActive, selectedTileUid]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (runStateRef.current.phase !== 'PLAYING') return;
       if ((e.key === 'r' || e.key === 'R') && selectedTileUid) {
         handleRotateTile(selectedTileUid);
-      } else if ((e.key === 'h' || e.key === 'H') && selectedTileUid) {
-        handleHoldTile(selectedTileUid);
+      } else if (
+        (e.key === ' ' || e.key === 'Enter') &&
+        runStateRef.current.wave.phase === 'DEPLOY'
+      ) {
+        e.preventDefault();
+        handleStartAssault();
       } else if (e.key === 's' || e.key === 'S') {
         if (runStateRef.current.swapsRemaining > 0) {
           setBombTargeting(false);
@@ -855,19 +732,19 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleHoldTile, handleRotateTile, selectedTileUid]);
+  }, [handleRotateTile, handleStartAssault, selectedTileUid]);
 
   const handleTilePointerDown = (
     e: React.PointerEvent<HTMLButtonElement>,
     tile: HandTile
   ) => {
-    if (run.phase !== 'PLAYING' || bombTargeting || tile.placed) return;
+    if (run.phase !== 'PLAYING' || run.wave.phase !== 'DEPLOY' || bombTargeting) return;
+    if (!canAffordUnit(run, tile.unitType)) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    const isFromHold = run.heldTile !== null && run.heldTile.uid === tile.uid;
     AudioManager.playPickup();
     const session: DragSession = {
       tile,
-      isFromHold,
+      isFromHold: false,
       startX: e.clientX,
       startY: e.clientY,
       x: e.clientX,
@@ -881,10 +758,7 @@ export default function App() {
 
   const getSelectedPlayableTile = (): HandTile | null => {
     if (!selectedTileUid) return null;
-    if (run.heldTile && run.heldTile.uid === selectedTileUid && !run.heldTile.placed) {
-      return run.heldTile;
-    }
-    return run.hand.find((p) => p.uid === selectedTileUid && !p.placed) ?? null;
+    return run.loadout.find((p) => p.uid === selectedTileUid) ?? null;
   };
 
   const handleBoardPointerMove = useCallback(
@@ -922,18 +796,13 @@ export default function App() {
       AudioManager.playExplosion();
       triggerShake('hard');
 
-      let finalState = res.nextState;
-      if (
-        !hasAnyValidMove(
-          finalState.board,
-          finalState.hand,
-          finalState.heldTile,
-          finalState.swapsRemaining
-        ) &&
-        finalState.turnsRemaining > 0
-      ) {
-        finalState = { ...finalState, phase: 'GAME_OVER', gameOverReason: 'no_moves' };
-      }
+      const finalState: RunState = {
+        ...res.nextState,
+        wave: {
+          ...res.nextState.wave,
+          intents: computeEnemyIntents(res.nextState, res.nextState.board, res.nextState.core),
+        },
+      };
 
       setRun(finalState);
       canvasRef.current?.playCombatSequence({
@@ -1031,8 +900,8 @@ export default function App() {
     if (selectedTileUid) {
       const tile = getSelectedPlayableTile();
       if (!tile) return;
-      if (canPlaceTileAt(run.board, r, c, run.core)) {
-        executePlacement(tile.uid, r, c);
+      if (canPlaceTileAt(run.board, r, c, run.core) && canAffordUnit(run, tile.unitType)) {
+        executePlacement(tile.unitType, r, c);
       } else {
         AudioManager.playInvalid();
       }
@@ -1074,15 +943,16 @@ export default function App() {
       setRun((prev) => {
         const nextConsumables = [...prev.consumables];
         nextConsumables.splice(index, 1);
-        const freshEnchanted = generateHand(
-          prev.stage,
-          prev.blockMods.mod_enchant_craft || 0,
-          true
-        );
-        const newHand = prev.hand.map((p, idx) => (p.placed ? p : freshEnchanted[idx]));
         return {
           ...prev,
-          hand: newHand,
+          wave: {
+            ...prev.wave,
+            budget: {
+              ...prev.wave.budget,
+              energy: prev.wave.budget.energy + 3,
+              maxEnergy: prev.wave.budget.maxEnergy + 3,
+            },
+          },
           consumables: nextConsumables,
           gameOverReason: null,
         };
@@ -1182,10 +1052,14 @@ export default function App() {
       setRun((prev) => ({
         ...prev,
         phase: 'PLAYING',
-        turnsRemaining: 2,
-        hand: generateHand(prev.stage, prev.blockMods.mod_enchant_craft || 0, false),
-        swapsRemaining: Math.max(1, prev.swapsRemaining),
-        extraTurnsUsedThisStage: true,
+        wave: {
+          ...prev.wave,
+          budget: {
+            ...prev.wave.budget,
+            energy: prev.wave.budget.energy + 4,
+            maxEnergy: prev.wave.budget.maxEnergy + 4,
+          },
+        },
         gameOverReason: null,
       }));
     });
@@ -1202,9 +1076,7 @@ export default function App() {
   const activeTile: HandTile | null = dragSession
     ? dragSession.tile
     : selectedTileUid
-    ? run.heldTile && run.heldTile.uid === selectedTileUid && !run.heldTile.placed
-      ? run.heldTile
-      : run.hand.find((p) => p.uid === selectedTileUid && !p.placed) ?? null
+    ? run.loadout.find((p) => p.uid === selectedTileUid) ?? null
     : null;
 
   const previewEval =
@@ -1212,10 +1084,18 @@ export default function App() {
       ? evaluatePlacePreview(run, activeTile, hoverCoord.r, hoverCoord.c)
       : null;
 
-  const threatCoords = useMemo(
-    () => getNextTurnThreatCoords(run.board, run.terrain, run.core),
-    [run.board, run.terrain, run.core]
-  );
+  const threatCoords = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Coord[] = [];
+    for (const it of run.wave.intents) {
+      const k = `${it.target.r},${it.target.c}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(it.target);
+      }
+    }
+    return out;
+  }, [run.wave.intents]);
   const stageTheme = getStageTheme(run.stage);
   const stageAffix = getStageAffix(run.stage);
   const blightCount = countBlightCells(run.board);
@@ -1227,16 +1107,11 @@ export default function App() {
   const comboMultBonus = Number((run.combo * 0.5).toFixed(2));
   const arcMultBonus = Number(run.stageArcMult.toFixed(2));
   const currentMultiplier = Number((1 + comboMultBonus + arcMultBonus).toFixed(2));
-  const progressPct = Math.min(
+  const wavePct = Math.min(
     100,
-    Math.round((run.stageScore / Math.max(1, run.targetScore)) * 100)
+    Math.round(((run.wave.index - 1) / Math.max(1, run.wave.total)) * 100)
   );
-  const canCashOutEarly =
-    run.phase === 'PLAYING' &&
-    run.stageScore >= run.targetScore &&
-    run.turnsRemaining > 0 &&
-    !run.earlyClearDismissed;
-
+  const canCashOutEarly = false;
   const activeModsList = (Object.entries(run.blockMods) as [BlockModId, number][]).filter(
     ([, count]) => count > 0
   );
@@ -1455,12 +1330,12 @@ export default function App() {
                 </span>
                 <span
                   className={`px-1.5 py-0.5 rounded font-extrabold text-[11px] border shrink-0 ${
-                    run.turnsRemaining <= 2
-                      ? 'bg-rose-950/90 border-rose-500 text-rose-200'
-                      : 'bg-sky-950/90 border-sky-500/70 text-sky-200'
+                    run.wave.phase === 'DEPLOY'
+                      ? 'bg-sky-950/90 border-sky-500/70 text-sky-200'
+                      : 'bg-amber-950/90 border-amber-500/70 text-amber-200'
                   }`}
                 >
-                  {run.turnsRemaining}/{run.maxTurns}T
+                  {t(lang, `W${run.wave.index}/${run.wave.total}`, `波${run.wave.index}/${run.wave.total}`)}
                 </span>
                 <span
                   title={t(lang, 'Core Beacon HP', '核心信标生命值')}
@@ -1474,11 +1349,11 @@ export default function App() {
                   {run.core.hp}
                 </span>
                 <div className="flex items-baseline gap-1 min-w-0">
-                  <span className="text-sm font-extrabold text-white truncate">
-                    {displayStageScore.toLocaleString()}
+                  <span className="text-sm font-extrabold text-cyan-300 truncate">
+                    {run.wave.budget.energy}
                   </span>
                   <span className="text-[10px] text-slate-400 shrink-0">
-                    /{run.targetScore.toLocaleString()}
+                    /{run.wave.budget.maxEnergy}⚡
                   </span>
                 </div>
               </div>
@@ -1520,20 +1395,16 @@ export default function App() {
                   {t(lang, stageTheme.descEn, stageTheme.descZh)}
                 </span>
               </div>
-              {/* Target Score Bar with 3 Stars */}
+              {/* Wave Progress Bar */}
               <div className="relative h-2 rounded bg-slate-900 border border-slate-700">
                 <div className="h-full w-full rounded overflow-hidden">
                   <div
-                    className={`h-full transition-all duration-300 ${
-                      run.stageScore >= run.targetScore
-                        ? 'bg-emerald-400'
-                        : 'bg-sky-400'
-                    }`}
-                    style={{ width: `${progressPct}%` }}
+                    className="h-full transition-all duration-300 bg-cyan-400"
+                    style={{ width: `${wavePct}%` }}
                   />
                 </div>
                 {[34, 67, 98].map((pos, i) => {
-                  const lit = progressPct >= (i === 2 ? 100 : pos);
+                  const lit = wavePct >= (i === 2 ? 100 : pos);
                   return (
                     <Star
                       key={pos}
@@ -1679,30 +1550,6 @@ export default function App() {
             </div>
           )}
 
-          {canCashOutEarly && (
-            <div className="bg-emerald-950/85 border border-emerald-500/70 rounded-xl px-3 py-1.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-200 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span className="truncate">{t(lang, 'Wave Secured', '已达本波目标')}</span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => enterShopFromPlay(run, true)}
-                  className="px-2.5 py-1 rounded text-[11px] font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 cursor-pointer"
-                >
-                  {t(lang, `Cash Out +${run.turnsRemaining * 2}g`, `提前撤离 +${run.turnsRemaining * 2}g`)}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRun((prev) => ({ ...prev, earlyClearDismissed: true }))}
-                  className="px-2 py-1 rounded text-[11px] font-semibold bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700 cursor-pointer"
-                >
-                  {t(lang, 'Keep Fighting', '继续刷分')}
-                </button>
-              </div>
-            </div>
-          )}
         </section>
 
         {/* Unified Left Command Console (Desktop lg+) */}
@@ -1712,49 +1559,53 @@ export default function App() {
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-xs font-bold text-slate-400">
-                    {t(lang, `Wave ${run.stage} Target`, `第 ${run.stage} 波目标分`)}
+                    {t(
+                      lang,
+                      `Stage ${run.stage} · Wave ${run.wave.index}/${run.wave.total}`,
+                      `第 ${run.stage} 关 · 第 ${run.wave.index}/${run.wave.total} 波`
+                    )}
                   </div>
-                  <div className="font-mono-num text-2xl font-extrabold text-white mt-0.5 tracking-tight">
-                    {displayStageScore.toLocaleString()}
+                  <div className="font-mono-num text-2xl font-extrabold text-cyan-300 mt-0.5 tracking-tight">
+                    {run.wave.budget.energy}
                     <span className="text-sm font-semibold text-slate-400 ml-1.5">
-                      / {run.targetScore.toLocaleString()}
+                      / {run.wave.budget.maxEnergy} ⚡
                     </span>
                   </div>
                 </div>
 
                 <div
                   className={`px-2.5 py-1 rounded-lg border font-mono-num text-center ${
-                    run.turnsRemaining <= 2
-                      ? 'bg-rose-950/90 border-rose-500 text-rose-200'
-                      : 'bg-sky-950/90 border-sky-500/70 text-sky-200'
+                    run.wave.phase === 'DEPLOY'
+                      ? 'bg-sky-950/90 border-sky-500/70 text-sky-200'
+                      : 'bg-amber-950/90 border-amber-500/70 text-amber-200'
                   }`}
                 >
                   <div className="text-[10px] uppercase tracking-wider text-slate-300">
-                    {t(lang, 'Turns', '回合')}
+                    {run.wave.phase === 'DEPLOY'
+                      ? t(lang, 'Deploy', '布防')
+                      : t(lang, 'Assault', '交战')}
                   </div>
                   <div className="text-base font-extrabold leading-tight">
-                    {run.turnsRemaining}
-                    <span className="text-xs opacity-75">/{run.maxTurns}</span>
+                    {run.wave.index}
+                    <span className="text-xs opacity-75">/{run.wave.total}</span>
                   </div>
                 </div>
               </div>
 
-              {/* 3-Star Milestone Progress Track */}
+              {/* Wave Progress Track */}
               <div className="relative mt-3 mb-2 h-2.5 w-full rounded bg-slate-900 border border-slate-700">
                 <div className="h-full w-full rounded overflow-hidden">
                   <div
-                    className={`relative h-full transition-all duration-300 overflow-hidden ${
-                      run.stageScore >= run.targetScore ? 'bg-emerald-400' : 'bg-sky-400'
-                    }`}
-                    style={{ width: `${progressPct}%` }}
+                    className="relative h-full transition-all duration-300 overflow-hidden bg-cyan-400"
+                    style={{ width: `${wavePct}%` }}
                   >
-                    {run.stageScore >= run.targetScore && (
+                    {wavePct >= 100 && (
                       <div className="animate-bar-shimmer absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/50 to-transparent" />
                     )}
                   </div>
                 </div>
                 {[34, 67, 98].map((pos, i) => {
-                  const lit = progressPct >= (i === 2 ? 100 : pos);
+                  const lit = wavePct >= (i === 2 ? 100 : pos);
                   return (
                     <Star
                       key={pos}
@@ -1879,41 +1730,6 @@ export default function App() {
 
               {run.boss && <div className="mt-2.5">{renderBossBanner(run.boss, false)}</div>}
             </div>
-
-            {/* Early Clear Bonus */}
-            {canCashOutEarly && (
-              <div className="p-4 bg-emerald-950/45 flex flex-col gap-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-sm font-bold text-emerald-300">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{t(lang, 'Wave Target Reached', '已达成本波目标分')}</span>
-                  </div>
-                  <span className="font-mono-num text-xs font-bold text-emerald-400">
-                    +{run.turnsRemaining * 2}g
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => enterShopFromPlay(run, true)}
-                    className="flex-1 px-3 py-2 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 cursor-pointer"
-                  >
-                    {t(
-                      lang,
-                      `Cash Out Early (+${run.turnsRemaining * 2}g)`,
-                      `提前撤离 (+${run.turnsRemaining * 2}g)`
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRun((prev) => ({ ...prev, earlyClearDismissed: true }))}
-                    className="px-3 py-2 rounded-lg text-xs font-semibold bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700 cursor-pointer"
-                  >
-                    {t(lang, 'Greedy Play', '继续刷分')}
-                  </button>
-                </div>
-              </div>
-            )}
 
             {/* Passive Relics */}
             <div className="p-4">
@@ -2182,7 +1998,10 @@ export default function App() {
               isDraggingTile={Boolean(dragSession?.moved)}
               language={lang}
               onCellClick={handleBoardCellClick}
-              onPlaceWithDirection={(uid, r, c, dir) => executePlacement(uid, r, c, dir)}
+              onPlaceWithDirection={(uid, r, c, dir) => {
+                const tpl = run.loadout.find((p) => p.uid === uid);
+                if (tpl) executePlacement(tpl.unitType, r, c, dir);
+              }}
               onRotateTileTo={handleRotateTileTo}
               onBoardPointerMove={handleBoardPointerMove}
               onBoardPointerLeave={() => {
@@ -2193,11 +2012,10 @@ export default function App() {
           </div>
 
           <HandTray
-            hand={run.hand}
-            heldTile={run.heldTile}
-            holdUsedThisTurn={run.holdUsedThisTurn}
-            holdHovered={holdHovered}
-            holdSlotRef={holdSlotRef}
+            hand={run.loadout}
+            energy={run.wave.budget.energy}
+            maxEnergy={run.wave.budget.maxEnergy}
+            phase={run.wave.phase}
             board={run.board}
             core={run.core}
             draggingUid={dragSession?.moved ? dragSession.tile.uid : null}
@@ -2209,16 +2027,15 @@ export default function App() {
             language={lang}
             onTilePointerDown={handleTilePointerDown}
             onRotateTile={handleRotateTile}
-            onDiscardTile={handleDiscardTile}
-            onHoldSlotClick={handleHoldSlotClick}
             onToggleSwapMode={handleToggleSwapMode}
+            onStartAssault={handleStartAssault}
           />
 
           <div className="hidden sm:inline-block text-xs text-slate-400 text-center">
             {t(
               lang,
-              'Drag units to purge Blight · R (or swipe board) aims Ram · S Swap · tap a same-type unit to Merge into an Elite · X button discards a card for 2g.',
-              '拖动兵种净化腐化 · 按 R（或滑动棋盘）调重锤朝向 · S 换位 · 点击相邻同型单位合成精锐 · 手牌 X 按钮弃牌换 2 金币。'
+              'Pick a unit, then tap a highlighted cell to deploy · ⚡ energy caps deployments per wave · Space starts the assault · S Swap · tap a same-type unit to Merge into an Elite.',
+              '选中兵种后点击高亮格部署 · 能量⚡决定本波部署次数 · 空格开战 · S 换位 · 点击相邻同型单位合成精锐。'
             )}
           </div>
         </section>
@@ -2299,8 +2116,8 @@ export default function App() {
                 <li>
                   {t(
                     lang,
-                    '1. Dual Threat: Reach the Wave Target within 8 turns AND keep Blight under 30/49 cells! At turn end, surviving Blight spreads onto adjacent empty cells (purple warning dots).',
-                    '1. 双重死线：必须在 8 回合内打够目标分，且不能让暗紫腐化占领 ≥ 30 格！每回合结束时，场上存活腐化都会向周围空位蔓延（棋盘紫点为预警区）。'
+                    '1. Hold the Line: Survive all 3 waves of the stage. Enemy intentions appear on the board before combat — block, purge or kill them, because every point of Core damage is PERMANENT for the whole run! Blight reaching 30/49 cells also ends the run.',
+                    '1. 守住防线：撑过本关全部 3 波！交战前敌人意图会在棋盘预告（红点），必须提前封堵/净化/击杀；核心每掉 1 点血都永久累积到整局，归零即败！腐化占满 30 格同样崩盘。'
                   )}
                 </li>
                 <li>
@@ -2320,8 +2137,8 @@ export default function App() {
                 <li>
                   {t(
                     lang,
-                    '4. Tactical Swap: 1 free Swap per turn lets you exchange ANY two adjacent tiles (friendly or Blight!) to set up devastating Pincers or Wall Crushes.',
-                    '4. 战术换位：每回合免费 1 次「换位」，可交换任意两个相邻格（友军或腐化都能换！），轻松摆出完美夹击与撞墙线。'
+                    '4. Tactical Swap: 1 free Swap per wave lets you exchange ANY two adjacent tiles (friendly or Blight!) to set up devastating Pincers or Wall Crushes.',
+                    '4. 战术换位：每波免费 1 次「换位」，可交换任意两个相邻格（友军或腐化都能换！），轻松摆出完美夹击与撞墙线。'
                   )}
                 </li>
                 <li>

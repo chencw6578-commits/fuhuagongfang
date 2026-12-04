@@ -151,8 +151,8 @@ export const BOSS_COPY: Record<
   blight_matriarch: {
     nameEn: 'Blight Matriarch',
     nameZh: '腐化女皇',
-    descEn: 'Starts with two 3-HP Blight Hives and triggers +2 extra spore eruptions every turn.',
-    descZh: '开局镇守两座 3 血母巢，且每回合结束额外喷发 +2 个孢子。',
+    descEn: 'Starts with two 3-HP Blight Hives and erupts +2 extra spores every wave.',
+    descZh: '开局镇守两座 3 血母巢，且每波结束时额外喷发 +2 个孢子。',
   },
   thorn_carapace: {
     nameEn: 'Thorn Swarm',
@@ -163,14 +163,14 @@ export const BOSS_COPY: Record<
   plague_wind: {
     nameEn: 'Plague Gale',
     nameZh: '瘟疫狂风',
-    descEn: 'At the end of every turn, all units and Blight slide 1 row down before spreading.',
-    descZh: '每回合结束蔓延前，全场单位与腐化都会被狂风整体向下吹移 1 格。',
+    descEn: 'During each assault, all units and Blight slide 1 row down before acting.',
+    descZh: '每波交战时，全场单位与腐化都会先整体向下吹移 1 格再行动。',
   },
   shield_breaker: {
     nameEn: 'Acid Fog',
     nameZh: '蚀盾酸雾',
-    descEn: 'Blight deals 2 Shield DMG to adjacent friendly units at turn end instead of 1.',
-    descZh: '回合结束时，腐化对相邻友军造成 2 点破盾伤害（直接击穿常规护盾）。',
+    descEn: 'During the assault, Blight deals 2 Shield DMG to adjacent friendly units instead of 1.',
+    descZh: '交战时，腐化对相邻友军造成 2 点破盾伤害（直接击穿常规护盾）。',
   },
 };
 
@@ -199,8 +199,8 @@ export const RELIC_COPY: Record<RelicId, ItemCopy> = {
   combo_shield: {
     nameEn: 'Combo Shield',
     nameZh: '连击保险',
-    descEn: 'Protects your Combo from 1 non-purging turn every Stage.',
-    descZh: '每关允许 1 个“未造成击杀”的回合而不中断连击。',
+    descEn: 'Protects your Combo from 1 kill-less assault wave every Stage.',
+    descZh: '每关允许 1 个“未造成击杀”的交战波次而不中断连击。',
     rarity: 'common',
   },
   midas_touch: {
@@ -227,8 +227,8 @@ export const RELIC_COPY: Record<RelicId, ItemCopy> = {
   cobalt_prism: {
     nameEn: 'Arc Amplifier',
     nameZh: '脉冲增幅仪',
-    descEn: 'Every Blight purged by Pulse Tower or Blast Charge adds +0.15× Mult this Stage.',
-    descZh: '震荡塔或爆破弹每净化 1 格腐化，本关剩余回合永久 +0.15× 倍率。',
+    descEn: 'Every Blight purged by Pulse Tower or Blast Charge adds +0.15× Mult for the rest of this Stage.',
+    descZh: '震荡塔或爆破弹每净化 1 格腐化，本关剩余波次永久 +0.15× 倍率。',
     rarity: 'rare',
   },
   solar_echo: {
@@ -258,8 +258,8 @@ export const CONSUMABLE_COPY: Record<ConsumableId, ItemCopy> = {
   extra_swap: {
     nameEn: 'Tactical Shift',
     nameZh: '战术换位卡',
-    descEn: 'Gain +2 Swap charges this turn to reposition units or Blight on the board.',
-    descZh: '本回合立即额外获得 +2 次棋盘相邻换位次数（可调动友军或腐化）。',
+    descEn: 'Gain +2 Swap charges for this wave to reposition units or Blight on the board.',
+    descZh: '本波立即额外获得 +2 次棋盘相邻换位次数（可调动友军或腐化）。',
     rarity: 'common',
   },
   single_bomb: {
@@ -270,10 +270,10 @@ export const CONSUMABLE_COPY: Record<ConsumableId, ItemCopy> = {
     rarity: 'rare',
   },
   reroll_hand: {
-    nameEn: 'Enchant Reroll',
-    nameZh: '附魔重抽',
-    descEn: 'Reroll remaining hand units with guaranteed Enchanted tactical cards.',
-    descZh: '重抽剩余手牌单位，且全部必定附带高阶特殊附魔。',
+    nameEn: 'Energy Surge',
+    nameZh: '能量灌注',
+    descEn: 'Instantly gain +3 Energy to deploy extra units this wave.',
+    descZh: '立即回复 +3 能量，用于本波额外部署。',
     rarity: 'common',
   },
   core_repair: {
@@ -324,8 +324,8 @@ export const BLOCK_MOD_COPY: Record<BlockModId, ItemCopy> = {
   mod_enchant_craft: {
     nameEn: 'Enchant Forge',
     nameZh: '附魔工坊',
-    descEn: 'Significantly boosts Bomb, Gilded, Crystal & Overdrive odds in hand.',
-    descZh: '永久大幅提升手牌出现爆破、镀金、水晶与超载附魔的概率。',
+    descEn: 'Significantly boosts Bomb, Gilded, Crystal & Overdrive odds on deployed units.',
+    descZh: '永久大幅提升部署兵种附带爆破、镀金、水晶与超载附魔的概率。',
     rarity: 'rare',
   },
 };

@@ -5,10 +5,13 @@ import {
   ALL_RELIC_IDS,
   ALL_UNIT_TYPES,
   RARE_RELIC_IDS,
+  UNIT_ENERGY_COST,
   UNIT_SPECS,
 } from './catalog';
 import { BLOCK_MOD_COPY, CONSUMABLE_COPY, RELIC_COPY, UNIT_COPY } from './i18n';
 import {
+  AssaultEvent,
+  AssaultResult,
   BlightKind,
   BlockColor,
   BlockModId,
@@ -20,7 +23,9 @@ import {
   ClearPreviewEvaluation,
   ConsumableId,
   Coord,
+  DeployBudget,
   Direction,
+  EnemyIntent,
   HandTile,
   RelicId,
   RunState,
@@ -30,6 +35,7 @@ import {
   TileEnchantment,
   TurnEndSummary,
   UnitType,
+  WaveState,
 } from './types';
 import {
   getStageAffix,
@@ -37,6 +43,14 @@ import {
   getStageTheme,
   isBossStageNumber,
 } from './stageThemes';
+import {
+  getRiftCoords,
+  getTotalWaves,
+  getWaveBoss,
+  getWaveEnergy,
+  getWavePlan,
+  WaveEnemySpec,
+} from './wavePlan';
 
 export const GRID_SIZE = 7;
 export const BLIGHT_OVERLOAD_LIMIT = 30;
@@ -50,7 +64,7 @@ export const MAX_CONSUMABLES = 2;
 // classic defaults (used for save migration).
 export const CORE_R = 3;
 export const CORE_C = 3;
-export const CORE_MAX_HP = 10;
+export const CORE_MAX_HP = 20;
 
 export interface CorePos {
   r: number;
@@ -199,23 +213,6 @@ export function getUnitStats(
 
 export function isBossStage(stage: number): boolean {
   return stage > 0 && stage % 3 === 0;
-}
-
-export function pickBossForStage(stage: number, previousBossId?: BossId): BossState | null {
-  if (!isBossStage(stage)) return null;
-  const pool = previousBossId
-    ? ALL_BOSS_IDS.filter((id) => id !== previousBossId)
-    : ALL_BOSS_IDS;
-  return { id: randomFrom(pool) };
-}
-
-export function getTargetScore(stage: number): number {
-  if (stage === 1) return 1100;
-  if (stage === 2) return 2600;
-  if (stage === 3) return 6200;
-  if (stage === 4) return 12500;
-  const base = 1100 * Math.pow(2.1, stage - 1);
-  return Math.floor(isBossStage(stage) ? base * 1.15 : base);
 }
 
 function randomFrom<T>(arr: T[]): T {
@@ -467,43 +464,34 @@ export function populateStageBoard(
   return { board, terrain };
 }
 
-export function generateHand(
-  stage = 1,
-  enchantModStacks = 0,
-  guaranteeEnchant = false
-): HandTile[] {
-  const shuffledTypes = shuffle(ALL_UNIT_TYPES);
-  const hand: HandTile[] = [];
-  for (let i = 0; i < 3; i += 1) {
-    const unitType = i < 3 ? shuffledTypes[i] : randomFrom(ALL_UNIT_TYPES);
-    hand.push({
-      uid: nextUid('unit'),
-      unitType,
-      color: UNIT_SPECS[unitType].color,
-      direction: randomFrom(DIRECTIONS),
-      placed: false,
-    });
-  }
-
-  if (guaranteeEnchant) {
-    for (let i = 0; i < hand.length; i += 1) {
-      hand[i].enchant = pickWeightedEnchantment();
-    }
-    return hand;
-  }
+// Persistent unit templates (one per type) used by the energy deployment panel.
+// Re-rolled each wave so enchant odds match the old hand-generation curve.
+export function createLoadout(stage = 1, enchantModStacks = 0): HandTile[] {
+  const loadout: HandTile[] = ALL_UNIT_TYPES.map((unitType) => ({
+    uid: nextUid('unit'),
+    unitType,
+    color: UNIT_SPECS[unitType].color,
+    direction: randomFrom(DIRECTIONS),
+    placed: false,
+  }));
 
   const firstChance = Math.min(0.92, 0.36 + (stage - 1) * 0.08 + enchantModStacks * 0.22);
   const secondChance = Math.min(0.65, (stage >= 2 ? 0.16 : 0.06) + enchantModStacks * 0.16);
-  const indices = shuffle([0, 1, 2]);
+  const indices = shuffle([0, 1, 2, 3]);
+  if (Math.random() < firstChance) loadout[indices[0]].enchant = pickWeightedEnchantment();
+  if (Math.random() < secondChance) loadout[indices[1]].enchant = pickWeightedEnchantment();
+  return loadout;
+}
 
-  if (Math.random() < firstChance) {
-    hand[indices[0]].enchant = pickWeightedEnchantment();
-  }
-  if (Math.random() < secondChance) {
-    hand[indices[1]].enchant = pickWeightedEnchantment();
-  }
+export function getUnitEnergyCost(unitType: UnitType): number {
+  return UNIT_ENERGY_COST[unitType];
+}
 
-  return hand;
+export function canAffordUnit(state: RunState, unitType: UnitType): boolean {
+  return (
+    state.wave.phase === 'DEPLOY' &&
+    state.wave.budget.energy >= UNIT_ENERGY_COST[unitType]
+  );
 }
 
 export function canPlaceTileAt(
@@ -600,7 +588,7 @@ function addDamage(damageMap: Map<string, number>, r: number, c: number, dmg: nu
   damageMap.set(key, (damageMap.get(key) || 0) + dmg);
 }
 
-function simulateCombatPlacement(
+export function simulateCombatPlacement(
   state: RunState,
   simBoard: Board,
   tile: HandTile,
@@ -1585,72 +1573,8 @@ function applyBlightTick(
   };
 }
 
-// Turn end no longer performs the main spread (that happens per card); it only
-// applies the Plague Gale gravity shift, repairs units on Repair Pads and
-// re-checks the overload condition.
-function applyTurnEndGravity(
-  state: RunState,
-  board: Board,
-  turnsRemainingAfter: number,
-  terrain?: TerrainGrid
-): TurnEndSummary {
-  // Repair Pads: units standing on them regain 1 shield at turn end
-  if (terrain) {
-    for (let r = 0; r < GRID_SIZE; r += 1) {
-      for (let c = 0; c < GRID_SIZE; c += 1) {
-        const cell = board[r][c];
-        if (cell?.faction === 'unit' && terrain[r][c] === 'repair') {
-          const maxShield = cell.maxShield || cell.shieldHp || 1;
-          if ((cell.shieldHp || 0) < maxShield) {
-            board[r][c] = { ...cell, shieldHp: Math.min(maxShield, (cell.shieldHp || 0) + 1) };
-          }
-        }
-      }
-    }
-  }
-
-  const blightCountBefore = countBlightCells(board);
-  if (turnsRemainingAfter <= 0) {
-    return {
-      infectedCoords: [],
-      blockedCoords: [],
-      gravityShifted: false,
-      overloadTriggered: blightCountBefore >= BLIGHT_OVERLOAD_LIMIT,
-      blightCountAfter: blightCountBefore,
-    };
-  }
-
-  let gravityShifted = false;
-  if (state.boss?.id === 'plague_wind') {
-    for (let r = GRID_SIZE - 2; r >= 0; r -= 1) {
-      for (let c = 0; c < GRID_SIZE; c += 1) {
-        if (
-          board[r][c] !== null &&
-          board[r][c]?.faction !== 'rock' &&
-          board[r + 1][c] === null &&
-          !isCoreCell(r, c, state.core) &&
-          !isCoreCell(r + 1, c, state.core)
-        ) {
-          board[r + 1][c] = board[r][c];
-          board[r][c] = null;
-          gravityShifted = true;
-        }
-      }
-    }
-  }
-
-  const blightCountAfter = countBlightCells(board);
-  return {
-    infectedCoords: [],
-    blockedCoords: [],
-    gravityShifted,
-    overloadTriggered: blightCountAfter >= BLIGHT_OVERLOAD_LIMIT,
-    blightCountAfter,
-  };
-}
-
-// Garrison auto-actions: when a turn closes, garrisoned units fire on their own so a
-// defensive board keeps producing output while the player's hand is spent.
+// Garrison auto-actions: during the ASSAULT phase, garrisoned units fire on their
+// own so a defensive board keeps producing output while the player's energy is spent.
 // Pulse Tower snipes the nearest Blight within its ray range (1 DMG);
 // Flank Sentinel bayonets one orthogonally-adjacent Blight (1 DMG);
 // Ram Titan / Blast Charge hold position.
@@ -1721,329 +1645,383 @@ function performGarrisonActions(state: RunState, board: Board): { kills: number;
   return { kills, hits };
 }
 
-function finalizeTurnAdvanceIfEmpty(
+// (legacy turn-based advance removed — replaced by the wave engine below)
+
+// (legacy hold action removed — deployment is now energy-gated)
+
+// ==========================================================================
+// WAVE ENGINE — energy deployment + deterministic enemy intents
+// ==========================================================================
+
+// Recompute the telegraph for the current board. Pure & deterministic: the
+// assault resolution replays the exact same intents, so "what you see is what
+// hits you".
+export function computeEnemyIntents(
   state: RunState,
   board: Board,
-  nextHand: HandTile[],
-  nextCombo: number,
-  nextPurgedThisTurn: boolean,
-  comboShieldUsed: boolean
-): {
-  turnsRemaining: number;
-  hand: HandTile[];
-  combo: number;
-  purgedThisTurn: boolean;
-  comboShieldUsedThisStage: boolean;
-  holdUsedThisTurn: boolean;
-  swapsRemaining: number;
-  turnEndSummary: TurnEndSummary | null;
-  garrisonKills: number;
-  garrisonHits: number;
-  garrisonScore: number;
-} {
-  let turnsRemaining = state.turnsRemaining;
-  let handForNext = nextHand;
-  let combo = nextCombo;
-  let purgedThisTurn = nextPurgedThisTurn;
-  let shield = comboShieldUsed;
-  let holdUsed = state.holdUsedThisTurn;
-  let swapsRemaining = state.swapsRemaining;
-  let turnEndSummary: TurnEndSummary | null = null;
-  let garrisonKills = 0;
-  let garrisonHits = 0;
-  let garrisonScore = 0;
+  core: { r: number; c: number; hp: number }
+): EnemyIntent[] {
+  const intents: EnemyIntent[] = [];
+  const bossId = state.boss?.id;
+  const coreDmg = bossId ? 2 : 1;
+  const shieldDmg = bossId === 'shield_breaker' ? 2 : 1;
 
-  if (nextHand.every((p) => p.placed)) {
-    turnsRemaining = Math.max(0, state.turnsRemaining - 1);
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      const cell = board[r][c];
+      if (!cell || cell.faction !== 'blight') continue;
 
-    // Garrison fires first: a garrison kill keeps the combo chain alive.
-    const garrison = performGarrisonActions(state, board);
-    garrisonKills = garrison.kills;
-    garrisonHits = garrison.hits;
-
-    if (garrison.kills > 0) {
-      combo = combo + 1;
-    } else if (!purgedThisTurn) {
-      if (state.relics.includes('combo_shield') && !shield && combo > 0) {
-        shield = true;
-      } else {
-        combo = 0;
+      // 1) Batter the Core if orthogonally adjacent
+      let acted = false;
+      for (const d of ORTHO_DIRS) {
+        const nr = r + d.dr;
+        const nc = c + d.dc;
+        if (isCoreCell(nr, nc, core)) {
+          intents.push({
+            id: nextUid('intent'),
+            origin: { r, c },
+            target: { r: nr, c: nc },
+            kind: 'strike_core',
+            dmg: coreDmg,
+          });
+          acted = true;
+          break;
+        }
       }
-    }
+      if (acted) continue;
 
-    if (garrison.kills > 0 || garrison.hits > 0) {
-      const mult = 1 + combo * 0.5 + state.stageArcMult;
-      garrisonScore = Math.round((garrison.kills * 70 + garrison.hits * 15) * mult);
-    }
-
-    purgedThisTurn = false;
-    holdUsed = false;
-    swapsRemaining = 1;
-
-    if (turnsRemaining > 0) {
-      handForNext = generateHand(state.stage, state.blockMods.mod_enchant_craft || 0, false);
-      const gravitySummary = applyTurnEndGravity(state, board, turnsRemaining, state.terrain);
-      if (garrison.kills > 0 || garrison.hits > 0) {
-        turnEndSummary = {
-          ...gravitySummary,
-          garrisonKills,
-          garrisonHits,
-          garrisonScore,
-        };
-      } else {
-        turnEndSummary = gravitySummary;
+      // 2) Strike an adjacent friendly unit
+      for (const d of ORTHO_DIRS) {
+        const nr = r + d.dr;
+        const nc = c + d.dc;
+        if (inBounds(nr, nc) && board[nr][nc]?.faction === 'unit') {
+          intents.push({
+            id: nextUid('intent'),
+            origin: { r, c },
+            target: { r: nr, c: nc },
+            kind: 'strike_unit',
+            dmg: shieldDmg,
+          });
+          acted = true;
+          break;
+        }
       }
-    } else if (garrison.kills > 0 || garrison.hits > 0) {
-      turnEndSummary = {
-        infectedCoords: [],
-        blockedCoords: [],
-        gravityShifted: false,
-        overloadTriggered: countBlightCells(board) >= BLIGHT_OVERLOAD_LIMIT,
-        blightCountAfter: countBlightCells(board),
-        garrisonKills,
-        garrisonHits,
-        garrisonScore,
-      };
+      if (acted) continue;
+
+      // 3) Crawl one step toward the Core along the shortest open lane
+      let best: Coord | null = null;
+      let bestDist = Math.abs(r - core.r) + Math.abs(c - core.c);
+      for (const d of ORTHO_DIRS) {
+        const nr = r + d.dr;
+        const nc = c + d.dc;
+        if (!inBounds(nr, nc)) continue;
+        if (isCoreCell(nr, nc, core)) continue;
+        if (board[nr][nc] !== null) continue;
+        const dist = Math.abs(nr - core.r) + Math.abs(nc - core.c);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = { r: nr, c: nc };
+        }
+      }
+      intents.push({
+        id: nextUid('intent'),
+        origin: { r, c },
+        target: best ?? { r, c },
+        kind: 'advance',
+      });
     }
   }
-
-  return {
-    turnsRemaining,
-    hand: handForNext,
-    combo,
-    purgedThisTurn,
-    comboShieldUsedThisStage: shield,
-    holdUsedThisTurn: holdUsed,
-    swapsRemaining,
-    turnEndSummary,
-    garrisonKills,
-    garrisonHits,
-    garrisonScore,
-  };
+  return intents;
 }
 
-export function applyHoldAction(
-  state: RunState,
-  handTileUid: string
-): { nextState: RunState; turnEndSummary: TurnEndSummary | null } | null {
-  if (state.phase !== 'PLAYING' || state.holdUsedThisTurn) return null;
-  const idx = state.hand.findIndex((p) => p.uid === handTileUid && !p.placed);
-  if (idx === -1) return null;
-
-  const targetTile = state.hand[idx];
-  const prevHeld = state.heldTile;
-  const board = cloneBoard(state.board);
-
-  let nextHand: HandTile[];
-  if (prevHeld) {
-    nextHand = state.hand.map((p, i) => (i === idx ? { ...prevHeld, placed: false } : p));
-  } else {
-    nextHand = state.hand.map((p, i) => (i === idx ? { ...p, placed: true } : p));
-  }
-
-  const turnUpdate = finalizeTurnAdvanceIfEmpty(
-    { ...state, holdUsedThisTurn: true },
-    board,
-    nextHand,
-    state.combo,
-    state.purgedThisTurn,
-    state.comboShieldUsedThisStage
-  );
-
-  let phase: RunState['phase'] = state.phase;
-  let gameOverReason: RunState['gameOverReason'] = state.gameOverReason;
-
-  if (turnUpdate.turnEndSummary?.overloadTriggered) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'blight_overload';
-  } else if (
-    turnUpdate.turnsRemaining === 0 &&
-    state.stageScore + turnUpdate.garrisonScore < state.targetScore
-  ) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'out_of_turns';
-  } else if (
-    turnUpdate.turnsRemaining > 0 &&
-    !hasAnyValidMove(
-      board,
-      turnUpdate.hand,
-      { ...targetTile, placed: false },
-      turnUpdate.swapsRemaining,
-      state.core
-    )
-  ) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'no_moves';
-  }
-
+function refreshIntents(state: RunState): RunState {
   return {
-    nextState: {
-      ...state,
-      phase,
-      board,
-      gameOverReason,
-      heldTile: { ...targetTile, placed: false },
-      hand: turnUpdate.hand,
-      stageScore: state.stageScore + turnUpdate.garrisonScore,
-      totalScore: state.totalScore + turnUpdate.garrisonScore,
-      turnsRemaining: turnUpdate.turnsRemaining,
-      combo: turnUpdate.combo,
-      purgedThisTurn: turnUpdate.purgedThisTurn,
-      comboShieldUsedThisStage: turnUpdate.comboShieldUsedThisStage,
-      holdUsedThisTurn: turnUpdate.holdUsedThisTurn,
-      swapsRemaining: turnUpdate.swapsRemaining,
+    ...state,
+    wave: {
+      ...state.wave,
+      intents: computeEnemyIntents(state, state.board, state.core),
     },
-    turnEndSummary: turnUpdate.turnEndSummary,
   };
 }
 
-export function applyPlaceTile(
-  state: RunState,
-  tileUid: string,
-  r: number,
-  c: number
-): {
-  nextState: RunState;
-  feedback: ClearFeedback | null;
-  placedPoints: number;
-  turnEndSummary: TurnEndSummary | null;
-} | null {
-  const fromHold =
-    state.heldTile !== null && state.heldTile.uid === tileUid && !state.heldTile.placed;
-  const tileIndex = fromHold ? -1 : state.hand.findIndex((p) => p.uid === tileUid && !p.placed);
-  if (!fromHold && tileIndex === -1) return null;
+function spawnWaveEnemies(
+  board: Board,
+  spec: WaveEnemySpec,
+  core: { r: number; c: number }
+): void {
+  // Prefer spawn cells hugging the wave's rifts, then fall back to any empty cell.
+  const preferred: Coord[] = [];
+  const seen = new Set<string>();
+  const push = (r: number, c: number) => {
+    if (!inBounds(r, c) || isCoreCell(r, c, core)) return;
+    if (board[r][c] !== null) return;
+    const k = `${r},${c}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    preferred.push({ r, c });
+  };
+  for (const rift of spec.rifts) {
+    push(rift.r, rift.c);
+    for (const d of ORTHO_DIRS) push(rift.r + d.dr, rift.c + d.dc);
+  }
+  const fallback: Coord[] = [];
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (board[r][c] === null && !isCoreCell(r, c, core)) fallback.push({ r, c });
+    }
+  }
+  const pool = [
+    ...shuffle(preferred),
+    ...shuffle(fallback).filter((pt) => !seen.has(`${pt.r},${pt.c}`)),
+  ];
+  let idx = 0;
+  const place = (kind: BlightKind, hp: number) => {
+    while (idx < pool.length) {
+      const pt = pool[idx];
+      idx += 1;
+      if (board[pt.r][pt.c] === null) {
+        board[pt.r][pt.c] = makeBlightCell(kind, hp);
+        return;
+      }
+    }
+  };
+  for (let i = 0; i < spec.hives; i += 1) place('hive', spec.hiveHp);
+  for (let i = 0; i < spec.thorns; i += 1) place('thorn', 2);
+  for (let i = 0; i < spec.spores; i += 1) place('spore', 1);
+}
 
-  const tile = fromHold ? state.heldTile! : state.hand[tileIndex];
+export function startWave(state: RunState, waveIndex = 1): RunState {
+  const plan = getWavePlan(state.stage);
+  const spec = plan.waves[Math.min(waveIndex - 1, plan.waves.length - 1)];
+  const total = getTotalWaves(state.stage);
+  const board = cloneBoard(state.board);
+  spawnWaveEnemies(board, spec, state.core);
+
+  const base = getWaveEnergy(state.stage, waveIndex - 1);
+  const carryover = waveIndex > 1 ? Math.min(3, Math.max(0, state.wave.budget.energy)) : 0;
+  const budget: DeployBudget = {
+    energy: base + carryover,
+    maxEnergy: base + carryover,
+    carryoverCap: 3,
+  };
+  const boss = spec.bossId ? { id: spec.bossId } : null;
+  const loadout = createLoadout(state.stage, state.blockMods.mod_enchant_craft || 0);
+
+  const wave: WaveState = {
+    index: waveIndex,
+    total,
+    phase: 'DEPLOY',
+    budget,
+    intents: [],
+    kills: 0,
+    coreDamage: 0,
+  };
+
+  const next: RunState = {
+    ...state,
+    board,
+    loadout,
+    boss,
+    wave,
+    swapsRemaining: 1,
+    purgedThisTurn: false,
+    combo: 0,
+    stageArcMult: 0,
+    comboShieldUsedThisStage: false,
+  };
+  return refreshIntents(next);
+}
+
+export function applyDeployUnit(
+  state: RunState,
+  unitType: UnitType,
+  r: number,
+  c: number,
+  direction?: Direction
+): { nextState: RunState; feedback: ClearFeedback | null } | null {
+  if (state.phase !== 'PLAYING' || state.wave.phase !== 'DEPLOY') return null;
+  const cost = UNIT_ENERGY_COST[unitType];
+  if (state.wave.budget.energy < cost) return null;
   if (!canPlaceTileAt(state.board, r, c, state.core)) return null;
+
+  const template = state.loadout.find((t) => t.unitType === unitType);
+  const tile: HandTile = {
+    uid: nextUid('deploy'),
+    unitType,
+    color: UNIT_SPECS[unitType].color,
+    direction: direction ?? template?.direction ?? 'up',
+    enchant: template?.enchant,
+    placed: false,
+  };
 
   const board = cloneBoard(state.board);
   const terrain = cloneTerrain(state.terrain);
-
-  const placedPoints = 10;
-  const nextHand = fromHold
-    ? state.hand
-    : state.hand.map((p, idx) => (idx === tileIndex ? { ...p, placed: true } : p));
-  const nextHeldTile = fromHold ? null : state.heldTile;
-
   const evalRes = simulateCombatPlacement(state, board, tile, r, c, true);
 
-  let addedScore = placedPoints;
-  let purgeCounter = evalRes.newPurgeCounter;
+  let addedScore = 10;
+  const purgeCounter = evalRes.newPurgeCounter;
   let stageArcMult = state.stageArcMult;
-  let coins = state.coins + evalRes.goldEarned;
-  let newCombo = evalRes.newCombo;
-  let purgedThisTurn = state.purgedThisTurn;
+  const coins = state.coins + evalRes.goldEarned;
+  const newCombo = evalRes.newCombo;
   const growthBaseBonus = state.growthBaseBonus + evalRes.growthBonusGain;
   const crushesThisRun = state.crushesThisRun + evalRes.crushesGain;
+  let purgedThisTurn = state.purgedThisTurn;
 
-  if (terrain[r]?.[c] === 'gold_vein') {
-    terrain[r][c] = null;
-  }
-
+  if (terrain[r]?.[c] === 'gold_vein') terrain[r][c] = null;
   if (evalRes.feedback) {
-    if (evalRes.feedback.purgedCount > 0) {
-      purgedThisTurn = true;
-    }
+    if (evalRes.feedback.purgedCount > 0) purgedThisTurn = true;
     addedScore += evalRes.feedback.totalPoints;
     stageArcMult = Number((stageArcMult + evalRes.arcMultGain).toFixed(2));
     for (const pt of evalRes.feedback.purgedCoords) {
-      if (terrain[pt.r]?.[pt.c] === 'gold_vein') {
-        terrain[pt.r][pt.c] = null;
+      if (terrain[pt.r]?.[pt.c] === 'gold_vein') terrain[pt.r][pt.c] = null;
+    }
+  }
+
+  const next: RunState = {
+    ...state,
+    board,
+    terrain,
+    coins,
+    stageScore: state.stageScore + addedScore,
+    totalScore: state.totalScore + addedScore,
+    combo: newCombo,
+    purgeCounter,
+    stageArcMult,
+    growthBaseBonus,
+    crushesThisRun,
+    purgedThisTurn,
+    wave: {
+      ...state.wave,
+      budget: { ...state.wave.budget, energy: state.wave.budget.energy - cost },
+    },
+  };
+  return { nextState: refreshIntents(next), feedback: evalRes.feedback };
+}
+
+export function resolveAssault(state: RunState): AssaultResult {
+  const board = cloneBoard(state.board);
+  const core = { ...state.core };
+  const events: AssaultEvent[] = [];
+  const intents = computeEnemyIntents(state, board, core);
+  let coreDamage = 0;
+
+  for (const intent of intents) {
+    if (intent.kind === 'strike_core') {
+      const dmg = intent.dmg ?? 1;
+      core.hp = Math.max(0, core.hp - dmg);
+      coreDamage += dmg;
+      events.push({ kind: 'strike_core', from: intent.origin, to: intent.target, dmg });
+    } else if (intent.kind === 'strike_unit') {
+      const target = board[intent.target.r][intent.target.c];
+      if (target?.faction === 'unit') {
+        const dmg = intent.dmg ?? 1;
+        const nextShield = (target.shieldHp || 1) - dmg;
+        const event: AssaultEvent = {
+          kind: 'strike_unit',
+          from: intent.origin,
+          to: intent.target,
+          dmg,
+        };
+        if (nextShield <= 0) {
+          board[intent.target.r][intent.target.c] = makeBlightCell('spore', 1);
+          event.killedUnit = true;
+        } else {
+          board[intent.target.r][intent.target.c] = { ...target, shieldHp: nextShield };
+        }
+        events.push(event);
+      }
+    } else {
+      const src = board[intent.origin.r][intent.origin.c];
+      const dest = board[intent.target.r][intent.target.c];
+      const sameCell =
+        intent.origin.r === intent.target.r && intent.origin.c === intent.target.c;
+      if (src && !sameCell && dest === null) {
+        board[intent.target.r][intent.target.c] = src;
+        board[intent.origin.r][intent.origin.c] = null;
+        events.push({ kind: 'advance', from: intent.origin, to: intent.target });
       }
     }
   }
 
-  const nextStageScore = state.stageScore + addedScore;
-  const nextTotalScore = state.totalScore + addedScore;
+  // Garrison units return fire once per assault.
+  const garrison = performGarrisonActions(state, board);
+  const garrisonMult = 1 + state.combo * 0.5 + state.stageArcMult;
+  const garrisonScore =
+    garrison.kills > 0 || garrison.hits > 0
+      ? Math.round((garrison.kills * 70 + garrison.hits * 15) * garrisonMult)
+      : 0;
 
-  // Combat resolution is instant; the Blight then reacts to that card (one tick).
-  const nextCore = { ...state.core };
-  const tickSummary = applyBlightTick(state, board, nextCore, terrain);
-
-  const turnUpdate = finalizeTurnAdvanceIfEmpty(
-    state,
-    board,
-    nextHand,
-    newCombo,
-    purgedThisTurn,
-    state.comboShieldUsedThisStage
-  );
-
-  // Garrison strikes at turn end also feed the stage score.
-  const finalStageScore = nextStageScore + turnUpdate.garrisonScore;
-  const finalTotalScore = nextTotalScore + turnUpdate.garrisonScore;
-
-  // Fold the per-card Blight tick into the summary the canvas animates.
-  const mergedSummary: TurnEndSummary | null =
-    tickSummary.infectedCoords.length > 0 ||
-    tickSummary.blockedCoords.length > 0 ||
-    (tickSummary.coreDamage || 0) > 0 ||
-    (tickSummary.convertedCoords?.length || 0) > 0
-      ? {
-          infectedCoords: tickSummary.infectedCoords,
-          blockedCoords: tickSummary.blockedCoords,
-          gravityShifted: turnUpdate.turnEndSummary?.gravityShifted ?? false,
-          overloadTriggered:
-            turnUpdate.turnEndSummary?.overloadTriggered ?? tickSummary.overloadTriggered,
-          blightCountAfter:
-            turnUpdate.turnEndSummary?.blightCountAfter ?? tickSummary.blightCountAfter,
-          coreDamage: tickSummary.coreDamage,
-          convertedCoords: tickSummary.convertedCoords,
-          garrisonKills: turnUpdate.garrisonKills,
-          garrisonHits: turnUpdate.garrisonHits,
-          garrisonScore: turnUpdate.garrisonScore,
-        }
-      : turnUpdate.turnEndSummary;
+  const blightCountAfter = countBlightCells(board);
+  const coreBreached = core.hp <= 0;
+  const overloaded = blightCountAfter >= BLIGHT_OVERLOAD_LIMIT;
+  const waveCleared = !coreBreached && !overloaded;
+  const stageCleared = waveCleared && state.wave.index >= state.wave.total;
 
   let phase: RunState['phase'] = state.phase;
   let gameOverReason: RunState['gameOverReason'] = null;
-
-  if (nextCore.hp <= 0) {
+  if (coreBreached) {
     phase = 'GAME_OVER';
     gameOverReason = 'core_breached';
-  } else if (mergedSummary?.overloadTriggered ?? tickSummary.overloadTriggered) {
+  } else if (overloaded) {
     phase = 'GAME_OVER';
     gameOverReason = 'blight_overload';
-  } else if (turnUpdate.turnsRemaining === 0) {
-    if (finalStageScore < state.targetScore) {
-      phase = 'GAME_OVER';
-      gameOverReason = 'out_of_turns';
-    }
-  } else if (
-    !hasAnyValidMove(board, turnUpdate.hand, nextHeldTile, turnUpdate.swapsRemaining, nextCore)
-  ) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'no_moves';
   }
+
+  const nextWave: WaveState = {
+    ...state.wave,
+    phase: coreBreached || overloaded ? 'ASSAULT' : stageCleared ? 'STAGE_CLEAR' : 'WAVE_CLEAR',
+    intents,
+    coreDamage,
+    kills: state.wave.kills + garrison.kills,
+  };
 
   return {
     nextState: {
       ...state,
-      phase,
       board,
-      terrain,
-      core: nextCore,
-      hand: turnUpdate.hand,
-      heldTile: nextHeldTile,
-      holdUsedThisTurn: turnUpdate.holdUsedThisTurn,
-      swapsRemaining: turnUpdate.swapsRemaining,
-      stageScore: finalStageScore,
-      totalScore: finalTotalScore,
-      turnsRemaining: turnUpdate.turnsRemaining,
-      coins,
-      combo: turnUpdate.combo,
-      purgedThisTurn: turnUpdate.purgedThisTurn,
-      comboShieldUsedThisStage: turnUpdate.comboShieldUsedThisStage,
-      purgeCounter,
-      stageArcMult,
-      growthBaseBonus,
-      crushesThisRun,
+      core,
+      phase,
       gameOverReason,
+      wave: nextWave,
+      stageScore: state.stageScore + garrisonScore,
+      totalScore: state.totalScore + garrisonScore,
+      combo: garrison.kills > 0 ? state.combo + 1 : state.combo,
     },
-    feedback: evalRes.feedback,
-    placedPoints,
-    turnEndSummary: mergedSummary,
+    events,
+    coreDamage,
+    waveCleared,
+    stageCleared,
   };
+}
+
+export function startAssault(state: RunState): AssaultResult {
+  if (state.wave.phase !== 'DEPLOY') {
+    return {
+      nextState: state,
+      events: [],
+      coreDamage: 0,
+      waveCleared: false,
+      stageCleared: false,
+    };
+  }
+  return resolveAssault({ ...state, wave: { ...state.wave, phase: 'ASSAULT' } });
+}
+
+export function advanceWave(state: RunState): RunState {
+  if (state.phase !== 'PLAYING' || state.wave.phase !== 'WAVE_CLEAR') return state;
+  if (state.wave.index >= state.wave.total) {
+    return { ...state, wave: { ...state.wave, phase: 'STAGE_CLEAR' } };
+  }
+  return startWave(state, state.wave.index + 1);
+}
+
+export function rateStage(state: RunState): { stars: 0 | 1 | 2 | 3; goldBonus: number } {
+  const hpRatio = state.core.hp / Math.max(1, state.core.maxHp);
+  let stars: 0 | 1 | 2 | 3 = 1;
+  if (hpRatio >= 0.8) stars = 2;
+  if (hpRatio >= 0.99) stars = 3;
+  const goldBonus = stars * 3 + Math.floor(state.wave.budget.energy / 2);
+  return { stars, goldBonus };
 }
 
 export function applySwapCells(
@@ -2060,21 +2038,8 @@ export function applySwapCells(
   board[b.r][b.c] = tmp;
 
   const nextSwaps = state.swapsRemaining - 1;
-  let phase: RunState['phase'] = state.phase;
-  let gameOverReason: RunState['gameOverReason'] = null;
-  if (!hasAnyValidMove(board, state.hand, state.heldTile, nextSwaps, state.core)) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'no_moves';
-  }
-
   return {
-    nextState: {
-      ...state,
-      phase,
-      board,
-      swapsRemaining: nextSwaps,
-      gameOverReason,
-    },
+    nextState: refreshIntents({ ...state, board, swapsRemaining: nextSwaps }),
   };
 }
 
@@ -2112,123 +2077,21 @@ export function applyMergeUnits(
 
   const points = 30;
   const nextSwaps = state.swapsRemaining - 1;
-  let phase: RunState['phase'] = state.phase;
-  let gameOverReason: RunState['gameOverReason'] = null;
-  if (!hasAnyValidMove(board, state.hand, state.heldTile, nextSwaps, state.core)) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'no_moves';
-  }
-
   return {
-    nextState: {
+    nextState: refreshIntents({
       ...state,
-      phase,
       board,
       swapsRemaining: nextSwaps,
       stageScore: state.stageScore + points,
       totalScore: state.totalScore + points,
-      gameOverReason,
-    },
+    }),
     mergedAt: a,
     removedAt: b,
     points,
   };
 }
 
-// Discard one unplaced hand card for +2 gold. Uses this turn's hold budget —
-// you cannot hold AND discard on the same turn. Discarding still wakes the
-// Blight (one tick), so cycling cards is never free.
-export function applyDiscardTile(
-  state: RunState,
-  handTileUid: string
-): { nextState: RunState; turnEndSummary: TurnEndSummary | null; goldEarned: number } | null {
-  if (state.phase !== 'PLAYING' || state.holdUsedThisTurn) return null;
-  const idx = state.hand.findIndex((p) => p.uid === handTileUid && !p.placed);
-  if (idx === -1) return null;
-
-  const nextHand = state.hand.map((p, i) => (i === idx ? { ...p, placed: true } : p));
-  const goldEarned = 2;
-  const board = cloneBoard(state.board);
-  const nextCore = { ...state.core };
-
-  // Discarding is a (weak) action: the Blight reacts with one tick.
-  const tickSummary = applyBlightTick(state, board, nextCore, state.terrain);
-
-  const turnUpdate = finalizeTurnAdvanceIfEmpty(
-    { ...state, holdUsedThisTurn: true },
-    board,
-    nextHand,
-    state.combo,
-    state.purgedThisTurn,
-    state.comboShieldUsedThisStage
-  );
-
-  // Fold the discard tick into whatever turn-end summary we have.
-  const mergedSummary: TurnEndSummary | null =
-    tickSummary.infectedCoords.length > 0 ||
-    tickSummary.blockedCoords.length > 0 ||
-    (tickSummary.coreDamage || 0) > 0 ||
-    (tickSummary.convertedCoords?.length || 0) > 0 ||
-    (tickSummary.movedCoords?.length || 0) > 0
-      ? {
-          ...tickSummary,
-          gravityShifted:
-            tickSummary.gravityShifted || turnUpdate.turnEndSummary?.gravityShifted || false,
-          overloadTriggered:
-            turnUpdate.turnEndSummary?.overloadTriggered || tickSummary.overloadTriggered,
-          blightCountAfter:
-            turnUpdate.turnEndSummary?.blightCountAfter ?? tickSummary.blightCountAfter,
-          garrisonKills: turnUpdate.garrisonKills,
-          garrisonHits: turnUpdate.garrisonHits,
-          garrisonScore: turnUpdate.garrisonScore,
-        }
-      : turnUpdate.turnEndSummary;
-
-  let phase: RunState['phase'] = state.phase;
-  let gameOverReason: RunState['gameOverReason'] = state.gameOverReason;
-
-  if (nextCore.hp <= 0) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'core_breached';
-  } else if (mergedSummary?.overloadTriggered) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'blight_overload';
-  } else if (
-    turnUpdate.turnsRemaining === 0 &&
-    state.stageScore + turnUpdate.garrisonScore < state.targetScore
-  ) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'out_of_turns';
-  } else if (
-    turnUpdate.turnsRemaining > 0 &&
-    !hasAnyValidMove(board, turnUpdate.hand, state.heldTile, turnUpdate.swapsRemaining, nextCore)
-  ) {
-    phase = 'GAME_OVER';
-    gameOverReason = 'no_moves';
-  }
-
-  return {
-    nextState: {
-      ...state,
-      phase,
-      board,
-      core: nextCore,
-      gameOverReason,
-      hand: turnUpdate.hand,
-      coins: state.coins + goldEarned,
-      stageScore: state.stageScore + turnUpdate.garrisonScore,
-      totalScore: state.totalScore + turnUpdate.garrisonScore,
-      turnsRemaining: turnUpdate.turnsRemaining,
-      combo: turnUpdate.combo,
-      purgedThisTurn: turnUpdate.purgedThisTurn,
-      comboShieldUsedThisStage: turnUpdate.comboShieldUsedThisStage,
-      holdUsedThisTurn: turnUpdate.holdUsedThisTurn,
-      swapsRemaining: turnUpdate.swapsRemaining,
-    },
-    turnEndSummary: mergedSummary,
-    goldEarned,
-  };
-}
+// (legacy discard removed — cards no longer exist in the energy model)
 
 export function applySingleBomb(
   state: RunState,
@@ -2343,7 +2206,7 @@ export function applyReviveBlast(state: RunState): {
     board[pt.r][pt.c] = null;
   }
 
-  const nextHand = generateHand(state.stage, state.blockMods.mod_enchant_craft || 0, true);
+  const nextLoadout = createLoadout(state.stage, state.blockMods.mod_enchant_craft || 0);
 
   return {
     nextState: {
@@ -2351,7 +2214,7 @@ export function applyReviveBlast(state: RunState): {
       phase: 'PLAYING',
       board,
       core: { ...state.core, hp: state.core.maxHp },
-      hand: nextHand,
+      loadout: nextLoadout,
       swapsRemaining: Math.max(1, state.swapsRemaining),
       reviveUsed: true,
       gameOverReason: null,
@@ -2370,27 +2233,38 @@ export function createNewRun(luckyStart = false): RunState {
     null,
     startingRelics.includes('bastion_plate')
   );
-  return {
+  // Clear the seed blight so wave 1's own spawn is the only threat on the board.
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (board[r][c]?.faction === 'blight') board[r][c] = null;
+    }
+  }
+  const corePos = getStageCorePos(1);
+  const base: RunState = {
     phase: 'PLAYING',
     board,
     terrain,
-    core: createCoreState(),
-    hand: generateHand(1, 0, false),
-    heldTile: null,
-    holdUsedThisTurn: false,
+    core: { r: corePos.r, c: corePos.c, hp: CORE_MAX_HP, maxHp: CORE_MAX_HP },
+    loadout: createLoadout(1, 0),
     swapsRemaining: 1,
     stage: 1,
     boss: null,
+    wave: {
+      index: 1,
+      total: getTotalWaves(1),
+      phase: 'DEPLOY',
+      budget: { energy: 6, maxEnergy: 6, carryoverCap: 3 },
+      intents: [],
+      kills: 0,
+      coreDamage: 0,
+    },
     stageScore: 0,
     totalScore: 0,
-    targetScore: getTargetScore(1),
-    turnsRemaining: DEFAULT_MAX_TURNS,
-    maxTurns: DEFAULT_MAX_TURNS,
     coins: 4,
     combo: 0,
     purgedThisTurn: false,
     relics: startingRelics,
-    consumables: ['extra_swap'],
+    consumables: ['core_repair'],
     blockMods: createInitialBlockMods(),
     unitLevels,
     comboShieldUsedThisStage: false,
@@ -2399,14 +2273,14 @@ export function createNewRun(luckyStart = false): RunState {
     crushesThisRun: 0,
     growthBaseBonus: 0,
     reviveUsed: false,
-    extraTurnsUsedThisStage: false,
+    stageStars: 0,
     shopOfferings: [],
     shopRerollUsedPaid: false,
     shopRerollUsedAd: false,
     shopTakeAllUsed: false,
-    earlyClearDismissed: false,
     gameOverReason: null,
   };
+  return startWave(base, 1);
 }
 
 export function generateShopOfferings(state: RunState): ShopCard[] {
@@ -2500,13 +2374,15 @@ export function transitionToShop(
 ): { nextState: RunState; stageGoldBonus: number } {
   const baseClearGold = 4;
   const bossBountyGold = state.boss !== null ? 6 : 0;
-  const earlyBonus = earlyCashOut ? state.turnsRemaining * 2 : 0;
+  const rating = rateStage(state);
+  const earlyBonus = earlyCashOut ? Math.round(state.wave.budget.energy * 2) : 0;
   const interestStacks = state.blockMods.mod_interest || 0;
   const interestGold =
     interestStacks > 0
       ? Math.min(5 * interestStacks, Math.floor(state.coins / 5) * interestStacks)
       : 0;
-  const stageGoldBonus = baseClearGold + bossBountyGold + earlyBonus + interestGold;
+  const stageGoldBonus =
+    baseClearGold + bossBountyGold + rating.goldBonus + earlyBonus + interestGold;
 
   const updatedCoins = state.coins + stageGoldBonus;
   const offerings = generateShopOfferings({ ...state, coins: updatedCoins });
@@ -2516,6 +2392,7 @@ export function transitionToShop(
       ...state,
       phase: 'SHOP',
       coins: updatedCoins,
+      stageStars: rating.stars,
       shopOfferings: offerings,
       shopRerollUsedPaid: false,
       shopRerollUsedAd: false,
@@ -2527,37 +2404,53 @@ export function transitionToShop(
 
 export function advanceToNextStage(state: RunState): RunState {
   const nextStage = state.stage + 1;
-  const nextBoss = pickBossForStage(nextStage, state.boss?.id);
   const { board, terrain } = populateStageBoard(
     state.board,
     nextStage,
-    nextBoss,
+    null,
     state.relics.includes('bastion_plate')
   );
-
-  return {
+  // The wave plan owns enemy placement — strip any seed blight from the map.
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (board[r][c]?.faction === 'blight') board[r][c] = null;
+    }
+  }
+  const corePos = getStageCorePos(nextStage);
+  const base: RunState = {
     ...state,
     phase: 'PLAYING',
     board,
     terrain,
     stage: nextStage,
-    boss: nextBoss,
-    core: createCoreState(nextStage),
+    boss: null, // a boss only arrives on a stage's final wave
+    // Core HP persists across stages — damage is permanent and only repairs heal it.
+    core: {
+      r: corePos.r,
+      c: corePos.c,
+      maxHp: CORE_MAX_HP,
+      hp: Math.min(state.core.hp, CORE_MAX_HP),
+    },
     stageScore: 0,
-    targetScore: getTargetScore(nextStage),
-    turnsRemaining: isBossStageNumber(nextStage) ? 9 : DEFAULT_MAX_TURNS,
-    maxTurns: isBossStageNumber(nextStage) ? 9 : DEFAULT_MAX_TURNS,
-    hand: generateHand(nextStage, state.blockMods.mod_enchant_craft || 0, false),
-    holdUsedThisTurn: false,
+    stageStars: 0,
+    combo: 0,
+    stageArcMult: 0,
+    comboShieldUsedThisStage: false,
     swapsRemaining: 1,
     purgedThisTurn: false,
-    comboShieldUsedThisStage: false,
-    stageArcMult: 0,
-    extraTurnsUsedThisStage: false,
-    earlyClearDismissed: false,
+    wave: {
+      index: 1,
+      total: getTotalWaves(nextStage),
+      phase: 'DEPLOY',
+      budget: { energy: 6, maxEnergy: 6, carryoverCap: 3 },
+      intents: [],
+      kills: 0,
+      coreDamage: 0,
+    },
     shopOfferings: [],
     gameOverReason: null,
   };
+  return startWave(base, 1);
 }
 
 export function claimShopCard(state: RunState, card: ShopCard): RunState {

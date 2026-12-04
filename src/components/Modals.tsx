@@ -266,8 +266,8 @@ export const UnitGuideModal: React.FC<UnitGuideModalProps> = ({
             <p className="leading-relaxed text-purple-200/90">
               {t(
                 language,
-                'Blight reacts after EVERY card you deploy, creeping toward the Core Beacon. Units whose shields break are devoured and sprout as Blight. If the Core hits 0 HP — or 30+ cells are corrupted — you lose! Rock obstacles block movement; Repair Pads heal units each turn; Barrier tiles cannot be infected. Tap a same-type adjacent unit to MERGE into an Elite (+shield, frees a cell); discard a hand card (X) for +2 gold; formation bonuses: Chain Pincer, Ram Escort, Blast Overcharge.',
-                '每部署一张牌，腐化立即向核心信标推进一次；被击穿护盾的友军会被吞噬并化为腐化。核心归零或腐化占满 30 格即刻败北！岩石障碍阻挡移动与蔓延；维修台每回合为驻守单位恢复护盾；屏障格免疫感染。点击相邻同型单位可【合并】为精锐（护盾+1、腾出格子）；手牌点 X 可弃牌换 2 金币；阵型协同奖励：链式夹击、工程护航、爆破供能。'
+                'You get a limited pool of ⚡ energy each wave — deploy any mix of units, then hit "Start Assault". Enemies strike with telegraphed intents: adjacent to the Core they batter it, adjacent to units they break shields, otherwise they creep toward the Core. Core HP is PERMANENT across the whole run and only repairs heal it — hit 0 and the run ends. If 30+ cells are corrupted the defense collapses too. Rock blocks movement; Repair Pads restore shields during the assault; Barrier tiles resist infection. Tap a same-type adjacent unit to MERGE into an Elite (+shield, frees a cell).',
+                '每波获得固定 ⚡ 能量，可自由配比部署任意兵种，然后点「开战」。腐化按预告意图行动：贴着核心就攻击核心、贴着友军就破盾、否则朝核心蠕动。核心 HP 跨关永久累积，只有维修才能回复，归零即败；腐化占满 30 格防线同样崩溃。岩石阻挡移动；交战阶段维修台恢复护盾；屏障格免疫感染。点击相邻同型单位可【合并】为精锐（护盾+1、腾出格子）。'
               )}
             </p>
           </div>
@@ -308,33 +308,21 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 }) => {
   const blightCount = countBlightCells(run.board);
   const canRevive =
-    (run.gameOverReason === 'no_moves' ||
-      run.gameOverReason === 'blight_overload' ||
-      run.gameOverReason === 'core_breached') &&
+    (run.gameOverReason === 'blight_overload' || run.gameOverReason === 'core_breached') &&
     !run.reviveUsed;
-  const nearTarget =
-    run.gameOverReason === 'out_of_turns' &&
-    !run.extraTurnsUsedThisStage &&
-    run.stageScore >= run.targetScore * 0.8;
-  const hasConsumableRescue =
-    run.gameOverReason === 'no_moves' && run.consumables.length > 0;
+  const nearTarget = false;
+  const hasConsumableRescue = run.consumables.length > 0;
 
   const reasonText =
     run.gameOverReason === 'core_breached'
-      ? t(
-          language,
-          'Core Beacon Destroyed by Blight',
-          '核心信标被腐化摧毁'
-        )
+      ? t(language, 'Core Beacon Destroyed by Blight', '核心信标被腐化摧毁')
       : run.gameOverReason === 'blight_overload'
       ? t(
           language,
           `Blight Overrun (${blightCount}/${BLIGHT_OVERLOAD_LIMIT} Cells Corrupted)`,
           `防线崩溃（腐化占领 ${blightCount}/${BLIGHT_OVERLOAD_LIMIT} 格）`
         )
-      : run.gameOverReason === 'no_moves'
-      ? t(language, 'No Valid Deployments Left', '战场已无任何可部署或换位空间')
-      : t(language, 'Out of Turns Before Target', '回合耗尽且未达本波目标分');
+      : t(language, 'The Blight Broke Through', '腐化突破了防线');
 
   return (
     <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm overflow-y-auto">
@@ -361,7 +349,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <div className="p-3.5 rounded-xl bg-[#182030] border border-slate-800">
               <div className="text-xs text-slate-400">{t(language, 'Wave Progress', '本波进度')}</div>
               <div className="font-mono-num text-sm font-bold text-slate-200 mt-1">
-                {run.stageScore.toLocaleString()} / {run.targetScore.toLocaleString()}
+                W{run.wave.index} / {run.wave.total}
               </div>
             </div>
             <div className="p-3.5 rounded-xl bg-[#182030] border border-slate-800">
@@ -403,8 +391,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 <span>
                   {t(
                     language,
-                    'So Close! +2 Extra Turns (Ad)',
-                    '仅差一步！看广告追加 2 回合'
+                    'Low on Energy? +4 Energy (Ad)',
+                    '能量不足？看广告立即 +4 能量'
                   )}
                 </span>
               </button>
