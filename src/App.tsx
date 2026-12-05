@@ -955,16 +955,21 @@ export default function App() {
       return;
     }
 
+    // NETWORK STRIKE: clicking corruption fires at it from your grid —
+    // a basic network action, no card selection required (2 energy, 2 dmg).
+    if (
+      run.wave.phase === 'DEPLOY' &&
+      !swapMode &&
+      !bombTargeting &&
+      run.board[r]?.[c]?.faction === 'blight'
+    ) {
+      handleNetworkStrike(r, c);
+      return;
+    }
+
     if (selectedTileUid) {
       const tile = getSelectedPlayableTile();
       if (!tile) return;
-      const targetCell = run.board[r]?.[c];
-      // Clicking corruption with a card selected = NETWORK STRIKE (2 energy,
-      // 2 damage, fired from your adjacent grid). The card stays selected.
-      if (targetCell?.faction === 'blight') {
-        handleNetworkStrike(r, c);
-        return;
-      }
       // Empty cells deploy; cells held by your own units are REPLACE deploys.
       if (canDeployOn(run.board, r, c, run.core) && canAffordUnit(run, tile.unitType)) {
         executePlacement(tile.unitType, r, c);
@@ -1163,10 +1168,12 @@ export default function App() {
     return out;
   }, [run.wave.intents]);
 
-  // NETWORK STRIKE affordance: with a card selected, every corruption cell in
-  // reach of your grid glows with a cyan crosshair (needs >= 2 energy).
+  // NETWORK STRIKE affordance: corruption cells in reach of your grid glow
+  // with a cyan crosshair whenever striking is possible (>= 2 energy).
   const strikeCoords = useMemo(() => {
-    if (!activeTile || run.phase !== 'PLAYING' || run.wave.phase !== 'DEPLOY') return [];
+    if (swapMode || bombTargeting || run.phase !== 'PLAYING' || run.wave.phase !== 'DEPLOY') {
+      return [];
+    }
     if (run.wave.budget.energy < 2) return [];
     const out: Coord[] = [];
     for (let r = 0; r < 7; r += 1) {
@@ -1175,7 +1182,7 @@ export default function App() {
       }
     }
     return out;
-  }, [activeTile, run.board, run.core, run.phase, run.wave.budget.energy, run.wave.phase]);
+  }, [bombTargeting, run.board, run.core, run.phase, run.wave.budget.energy, run.wave.phase, swapMode]);
   const stageTheme = getStageTheme(run.stage);
   const stageAffix = getStageAffix(run.stage);
   const blightCount = countBlightCells(run.board);
@@ -2136,8 +2143,8 @@ export default function App() {
           <div className="hidden sm:inline-block text-xs text-slate-400 text-center">
             {t(
               lang,
-              'Tap corruption to STRIKE it from your grid (2⚡, needs an adjacent unit/Core) · tap an empty cell to deploy, tap YOUR unit to replace it · units generate energy every 2 ticks · kill the Matriarch to win · S Swap · tap same-type units to Merge.',
-              '点击腐化格＝网络打击（2⚡，需与己方单位或核心相邻）· 点空格部署，点自己的单位＝替换部署 · 每个驻场单位每 2 回合产 1 能量 · 击杀母体通关 · S 换位 · 点击相邻同型单位合成精锐。'
+              'Tap corruption to STRIKE it from your grid (2⚡, needs an adjacent unit/Core) · select a card to deploy on empty cells or REPLACE your own units · units generate energy every 2 ticks · kill the Matriarch to win · S Swap · tap same-type units to Merge.',
+              '直接点击腐化格＝网络打击（2⚡，需与己方单位或核心相邻）· 选卡后点空格部署、点自己的单位＝替换部署 · 每个驻场单位每 2 回合产 1 能量 · 击杀母体通关 · S 换位 · 点击相邻同型单位合成精锐。'
             )}
           </div>
         </section>
