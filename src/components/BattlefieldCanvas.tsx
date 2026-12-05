@@ -1850,7 +1850,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           });
         }
         const spreadSources = payload.turnEndSummary
-          ? findSpreadSources(payload.postBoard, payload.turnEndSummary.infectedCoords)
+          ? findSpreadSources(payload.preBoard, payload.turnEndSummary.infectedCoords)
           : [];
 
         // Per-unit ACTION timing: the Ram Titan gets a longer window so the
