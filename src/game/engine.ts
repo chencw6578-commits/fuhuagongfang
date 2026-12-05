@@ -552,6 +552,49 @@ export function canPlaceTileAt(
   return inBounds(r, c) && !isCoreCell(r, c, core) && board[r][c] === null;
 }
 
+// Deployment may also target a cell held by one of your own units — the old
+// body is sacrificed and the new unit lands with its full placement effect.
+export function canDeployOn(
+  board: Board,
+  r: number,
+  c: number,
+  core: CorePos = DEFAULT_CORE_POS
+): boolean {
+  if (!inBounds(r, c) || isCoreCell(r, c, core)) return false;
+  const cell = board[r][c];
+  return cell === null || cell.faction === 'unit';
+}
+
+const EIGHT_DIRS: Array<{ dr: number; dc: number }> = [
+  { dr: -1, dc: -1 },
+  { dr: -1, dc: 0 },
+  { dr: -1, dc: 1 },
+  { dr: 0, dc: -1 },
+  { dr: 0, dc: 1 },
+  { dr: 1, dc: -1 },
+  { dr: 1, dc: 0 },
+  { dr: 1, dc: 1 },
+];
+
+// Network Strike: hit a corruption cell directly, fired from your grid —
+// the target must be adjacent (8-dir) to a friendly unit or the Core.
+export function canStrikeAt(
+  board: Board,
+  r: number,
+  c: number,
+  core: CorePos = DEFAULT_CORE_POS
+): boolean {
+  if (!inBounds(r, c) || board[r][c]?.faction !== 'blight') return false;
+  for (const d of EIGHT_DIRS) {
+    const nr = r + d.dr;
+    const nc = c + d.dc;
+    if (!inBounds(nr, nc)) continue;
+    if (isCoreCell(nr, nc, core)) return true;
+    if (board[nr][nc]?.faction === 'unit') return true;
+  }
+  return false;
+}
+
 export function canSwapCells(
   board: Board,
   a: Coord,
@@ -1989,6 +2032,7 @@ export function startWave(state: RunState, waveIndex = 1): RunState {
     kills: 0,
     coreDamage: 0,
     surgeCount: 0,
+    tickCount: 0,
   };
 
   const next: RunState = {
@@ -2015,7 +2059,9 @@ export function applyDeployUnit(
   if (state.phase !== 'PLAYING' || state.wave.phase !== 'DEPLOY') return null;
   const cost = UNIT_ENERGY_COST[unitType];
   if (state.wave.budget.energy < cost) return null;
-  if (!canPlaceTileAt(state.board, r, c, state.core)) return null;
+  // Empty cells deploy normally; cells held by your own units are REPLACE
+  // deployments (the old body is sacrificed, the new unit lands in its place).
+  if (!canDeployOn(state.board, r, c, state.core)) return null;
 
   const template = state.loadout.find((t) => t.unitType === unitType);
   const tile: HandTile = {
@@ -2029,6 +2075,7 @@ export function applyDeployUnit(
 
   const board = cloneBoard(state.board);
   const terrain = cloneTerrain(state.terrain);
+  board[r][c] = null; // replace-deploy: clear the sacrificed body first
   const evalRes = simulateCombatPlacement(state, board, tile, r, c, true);
 
   let addedScore = 10;
@@ -2180,6 +2227,30 @@ export function resolveEnemyTick(
         : 0;
   }
 
+  // ===== POWER GRID: the Core and every garrison unit generate energy. =====
+  // Core: +1 every tick (baseline income). Units: +1 every 2nd tick, phases
+  // staggered per unit so income is smooth; merged elites (3+ shield) fire
+  // every tick. Income only flows while the siege is still on.
+  const tickCount = state.wave.tickCount + 1;
+  let energyProduced = 0;
+  const blightCountAfterPre = countBlightCells(board);
+  const coreBreachedPre = core.hp <= 0;
+  const overloadedPre = blightCountAfterPre >= BLIGHT_OVERLOAD_LIMIT;
+  const riftAlivePre = getRiftInfo(board) !== null;
+  if (riftAlivePre && !coreBreachedPre && !overloadedPre) {
+    energyProduced += 1; // Core baseline
+    let unitIdx = 0;
+    for (let r = 0; r < GRID_SIZE; r += 1) {
+      for (let c = 0; c < GRID_SIZE; c += 1) {
+        const cell = board[r][c];
+        if (!cell || cell.faction !== 'unit') continue;
+        const elite = (cell.maxShield ?? cell.shieldHp ?? 1) >= 3;
+        if (elite || (tickCount + unitIdx) % 2 === 0) energyProduced += 1;
+        unitIdx += 1;
+      }
+    }
+  }
+
   const blightCountAfter = countBlightCells(board);
   const coreBreached = core.hp <= 0;
   const overloaded = blightCountAfter >= BLIGHT_OVERLOAD_LIMIT;
@@ -2189,10 +2260,13 @@ export function resolveEnemyTick(
 
   // The wave no longer ends because the player ran dry. Instead, an empty
   // budget triggers a SURGE: +2 energy so the player can keep deploying, while
-  // the infection front keeps creeping outward.
+  // the infection front keeps creeping outward. Grid income lands first.
   let surgeCount = state.wave.surgeCount;
   let surged = false;
-  let energy = state.wave.budget.energy;
+  let energy = Math.min(
+    state.wave.budget.maxEnergy,
+    state.wave.budget.energy + energyProduced
+  );
   if (riftAfter && !coreBreached && !overloaded && !waveCleared && energy < 2) {
     surged = true;
     surgeCount += 1;
@@ -2217,6 +2291,7 @@ export function resolveEnemyTick(
     coreDamage,
     kills: state.wave.kills + garrisonKills,
     surgeCount,
+    tickCount,
   };
 
   const nextState: RunState = {
@@ -2241,6 +2316,7 @@ export function resolveEnemyTick(
     waveCleared,
     stageCleared,
     surged,
+    energyProduced,
   };
 }
 
@@ -2274,6 +2350,61 @@ export function advanceWave(state: RunState): RunState {
     return { ...state, wave: { ...state.wave, phase: 'STAGE_CLEAR' } };
   }
   return startWave(state, state.wave.index + 1);
+}
+
+export interface NetworkStrikeResult {
+  nextState: RunState;
+  destroyed: Coord[];
+  damaged: boolean;
+  points: number;
+  tick: AssaultResult;
+}
+
+// NETWORK STRIKE — fire directly at a corruption cell from your grid. Costs 2
+// energy, deals 2 damage, and consumes the tick (the enemy acts right after),
+// exactly like a deployment. The card in hand stays selected: striking is a
+// basic action of the network, not a card.
+export function strikeAndTick(
+  state: RunState,
+  r: number,
+  c: number
+): NetworkStrikeResult | null {
+  if (state.phase !== 'PLAYING' || state.wave.phase !== 'DEPLOY') return null;
+  if (state.wave.budget.energy < 2) return null;
+  if (!canStrikeAt(state.board, r, c, state.core)) return null;
+
+  const telegraphed = state.wave.intents;
+  const board = cloneBoard(state.board);
+  const cell = board[r][c]!;
+  const hp = cell.hp || 1;
+  const mult = 1 + state.combo * 0.5 + state.stageArcMult;
+  const destroyed: Coord[] = [];
+  let damaged = false;
+  let points = 0;
+  if (hp <= 2) {
+    board[r][c] = null;
+    destroyed.push({ r, c });
+    points = Math.round(70 * mult);
+  } else {
+    board[r][c] = { ...cell, hp: hp - 2 };
+    damaged = true;
+    points = Math.round(15 * mult);
+  }
+
+  const intermediate: RunState = {
+    ...state,
+    board,
+    stageScore: state.stageScore + points,
+    totalScore: state.totalScore + points,
+    combo: destroyed.length > 0 ? state.combo + 1 : state.combo,
+    wave: {
+      ...state.wave,
+      budget: { ...state.wave.budget, energy: state.wave.budget.energy - 2 },
+      kills: state.wave.kills + destroyed.length,
+    },
+  };
+  const tick = resolveEnemyTick(intermediate, telegraphed);
+  return { nextState: tick.nextState, destroyed, damaged, points, tick };
 }
 
 export function rateStage(state: RunState): { stars: 0 | 1 | 2 | 3; goldBonus: number } {
@@ -2519,6 +2650,7 @@ export function createNewRun(luckyStart = false): RunState {
       kills: 0,
       coreDamage: 0,
       surgeCount: 0,
+      tickCount: 0,
     },
     stageScore: 0,
     totalScore: 0,
@@ -2709,6 +2841,7 @@ export function advanceToNextStage(state: RunState): RunState {
       kills: 0,
       coreDamage: 0,
       surgeCount: 0,
+      tickCount: 0,
     },
     shopOfferings: [],
     gameOverReason: null,

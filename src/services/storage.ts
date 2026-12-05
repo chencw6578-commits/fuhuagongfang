@@ -4,7 +4,7 @@ import { getStageCorePos } from '../game/stageThemes';
 import { PersistentStats, RunState } from '../game/types';
 
 // v4: wave-defense structure (loadout + wave state). Older saves are dropped.
-const RUN_STORAGE_KEY = 'block_rogue_siege_run_v8';
+const RUN_STORAGE_KEY = 'block_rogue_siege_run_v9';
 const STATS_STORAGE_KEY = 'block_rogue_stats_v1';
 
 export const DEFAULT_STATS: PersistentStats = {
@@ -40,6 +40,11 @@ export function loadRunState(): RunState | null {
     }
     // Wave-defense saves must carry a valid wave state.
     if (!parsed.wave || typeof parsed.wave.index !== 'number') {
+      return null;
+    }
+    if (typeof parsed.wave.surgeCount !== 'number') parsed.wave.surgeCount = 0;
+    if (typeof parsed.wave.tickCount !== 'number') parsed.wave.tickCount = 0;
+    if (!parsed.wave.budget || typeof parsed.wave.budget.energy !== 'number') {
       return null;
     }
     if (!Array.isArray(parsed.terrain) || parsed.terrain.length !== 7) {

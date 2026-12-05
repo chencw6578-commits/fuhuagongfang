@@ -150,7 +150,7 @@ export const HandTray: React.FC<HandTrayProps> = ({
               ? t(language, 'MOTHER ENRAGED · corruption spreads faster', '母体狂暴 · 蔓延加快')
               : surgeCount > 0
               ? t(language, `Surge ×${surgeCount} · +2 energy refill`, `涌潮 ×${surgeCount} · 自动 +2 能量`)
-              : t(language, 'Kill the mother to clear the stage', '击败母体才算通关')}
+              : t(language, 'Tap corruption to strike · units make energy', '点腐化格打击 · 单位会产能量')}
           </div>
         </div>
       </div>

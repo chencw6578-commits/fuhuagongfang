@@ -63,6 +63,7 @@ interface BattlefieldCanvasProps {
   activeTile: HandTile | null;
   previewEval: ClearPreviewEvaluation | null;
   threatCoords: Coord[];
+  strikeCoords: Coord[];
   bombTargeting: boolean;
   bombHover: Coord | null;
   swapMode: boolean;
@@ -911,6 +912,7 @@ function drawLayer2BlightAndThreats(
   geom: BoardGeometry,
   renderBoard: Board,
   threatCoords: Coord[],
+  strikeCoords: Coord[],
   blightDanger: boolean,
   animPhase: AnimMachinePhase,
   spreadProgress: number,
@@ -1219,6 +1221,40 @@ function drawLayer2BlightAndThreats(
     ctx.fillStyle = edgeGrad;
     ctx.fillRect(0, 0, size, size);
     ctx.restore();
+  }
+
+  // 5. NETWORK STRIKE targets: cyan rotating crosshair rings on corruption
+  // cells that your grid (adjacent units / Core) can fire at right now.
+  if (animPhase !== 'SPREAD' && strikeCoords.length > 0) {
+    const aimPulse = 0.5 + 0.5 * Math.sin(timeSec * 3.4);
+    for (const pt of strikeCoords) {
+      const { x: cx, y: cy } = getCellCenter(geom, pt.r, pt.c);
+      const rr = cellSize * (0.3 + aimPulse * 0.04);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(timeSec * 0.9 + pt.r * 0.7 + pt.c * 0.4);
+      ctx.strokeStyle = `rgba(103, 232, 249, ${0.5 + aimPulse * 0.35})`;
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([cellSize * 0.16, cellSize * 0.12]);
+      ctx.beginPath();
+      ctx.arc(0, 0, rr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Crosshair ticks
+      ctx.beginPath();
+      for (const [tx, ty] of [
+        [rr, 0],
+        [-rr, 0],
+        [0, rr],
+        [0, -rr],
+      ] as Array<[number, number]>) {
+        ctx.moveTo(tx * 0.62, ty * 0.62);
+        ctx.lineTo(tx * 1.12, ty * 1.12);
+      }
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 }
 
@@ -1886,6 +1922,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
       activeTile,
       previewEval,
       threatCoords,
+      strikeCoords,
       bombTargeting,
       bombHover,
       swapMode,
@@ -1919,6 +1956,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
       activeTile,
       previewEval,
       threatCoords,
+      strikeCoords,
       bombTargeting,
       bombHover,
       swapMode,
@@ -1940,6 +1978,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
       activeTile,
       previewEval,
       threatCoords,
+      strikeCoords,
       bombTargeting,
       bombHover,
       swapMode,
@@ -2403,6 +2442,7 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           geom,
           renderBoard,
           p.threatCoords,
+          p.strikeCoords,
           p.blightDanger,
           animPhase,
           spreadProgress,

@@ -46,7 +46,9 @@ import {
   applySwapCells,
   BLIGHT_OVERLOAD_LIMIT,
   canAffordUnit,
+  canDeployOn,
   canPlaceTileAt,
+  canStrikeAt,
   canSwapCells,
   claimShopCard,
   cloneBoard,
@@ -64,6 +66,7 @@ import {
   nextUid,
   rateStage,
   rotateDirection,
+  strikeAndTick,
   transitionToShop,
 } from './game/engine';
 import { getStageAffix, getStageTheme } from './game/stageThemes';
@@ -543,7 +546,7 @@ export default function App() {
         AudioManager.playInvalid();
         return;
       }
-      if (!canPlaceTileAt(prev.board, r, c, prev.core)) {
+      if (!canDeployOn(prev.board, r, c, prev.core)) {
         AudioManager.playInvalid();
         return;
       }
@@ -695,7 +698,7 @@ export default function App() {
 
       const coord =
         canvasRef.current?.clientToGridCoord(e.clientX, e.clientY, current.isTouch) ?? null;
-      if (coord && canPlaceTileAt(runStateRef.current.board, coord.r, coord.c, runStateRef.current.core)) {
+      if (coord && canDeployOn(runStateRef.current.board, coord.r, coord.c, runStateRef.current.core)) {
         executePlacement(current.tile.unitType, coord.r, coord.c);
       } else {
         AudioManager.playInvalid();
@@ -786,6 +789,60 @@ export default function App() {
     setHoverCoord(null);
     setSwapSource(null);
     setSwapMode((prev) => !prev);
+  };
+
+  const handleNetworkStrike = (r: number, c: number) => {
+    const prev = runStateRef.current;
+    if (prev.phase !== 'PLAYING' || prev.wave.phase !== 'DEPLOY') return;
+    if (prev.wave.budget.energy < 2) {
+      AudioManager.playInvalid();
+      return;
+    }
+    const result = strikeAndTick(prev, r, c);
+    if (!result) {
+      AudioManager.playInvalid();
+      return;
+    }
+
+    const { nextState, destroyed, damaged, points, tick } = result;
+    AudioManager.playExplosion();
+    setRun(nextState);
+    const preBoard = cloneBoard(prev.board);
+    const enemyMoves = tick.events
+      .filter((e) => e.kind === 'advance' || e.kind === 'spawn')
+      .map((e) => e.to);
+    canvasRef.current?.playCombatSequence({
+      id: nextUid('strike'),
+      unitType: 'orbital',
+      origin: { r, c },
+      preBoard,
+      postBoard: nextState.board,
+      flankBeams: [],
+      killCoords: destroyed,
+      damageCoords: damaged ? [{ r, c }] : [],
+      blastCenters: [{ r, c }],
+      turnEndSummary: {
+        infectedCoords: enemyMoves,
+        blockedCoords: [],
+        gravityShifted: false,
+        overloadTriggered: nextState.gameOverReason === 'blight_overload',
+        blightCountAfter: countBlightCells(nextState.board),
+        coreDamage: tick.coreDamage,
+        movedCoords: enemyMoves,
+        convertedCoords: tick.events.filter((e) => e.killedUnit).map((e) => e.to),
+      },
+      totalPoints: points,
+      wallCrushCount: 0,
+      fullPurgeTriggered: destroyed.length > 0,
+    });
+    triggerShake(tick.coreDamage > 0 ? 'hard' : 'normal');
+    if (tick.surged) {
+      showTurnCueBanner(t(lang, 'SURGE! +2 Energy', '涌潮！+2 能量'), true);
+    }
+    setHoverCoord(null);
+    if (nextState.phase === 'GAME_OVER') {
+      window.setTimeout(() => AudioManager.playGameOver(), 460);
+    }
   };
 
   const handleBoardCellClick = (r: number, c: number) => {
@@ -901,7 +958,15 @@ export default function App() {
     if (selectedTileUid) {
       const tile = getSelectedPlayableTile();
       if (!tile) return;
-      if (canPlaceTileAt(run.board, r, c, run.core) && canAffordUnit(run, tile.unitType)) {
+      const targetCell = run.board[r]?.[c];
+      // Clicking corruption with a card selected = NETWORK STRIKE (2 energy,
+      // 2 damage, fired from your adjacent grid). The card stays selected.
+      if (targetCell?.faction === 'blight') {
+        handleNetworkStrike(r, c);
+        return;
+      }
+      // Empty cells deploy; cells held by your own units are REPLACE deploys.
+      if (canDeployOn(run.board, r, c, run.core) && canAffordUnit(run, tile.unitType)) {
         executePlacement(tile.unitType, r, c);
       } else {
         AudioManager.playInvalid();
@@ -1097,6 +1162,20 @@ export default function App() {
     }
     return out;
   }, [run.wave.intents]);
+
+  // NETWORK STRIKE affordance: with a card selected, every corruption cell in
+  // reach of your grid glows with a cyan crosshair (needs >= 2 energy).
+  const strikeCoords = useMemo(() => {
+    if (!activeTile || run.phase !== 'PLAYING' || run.wave.phase !== 'DEPLOY') return [];
+    if (run.wave.budget.energy < 2) return [];
+    const out: Coord[] = [];
+    for (let r = 0; r < 7; r += 1) {
+      for (let c = 0; c < 7; c += 1) {
+        if (canStrikeAt(run.board, r, c, run.core)) out.push({ r, c });
+      }
+    }
+    return out;
+  }, [activeTile, run.board, run.core, run.phase, run.wave.budget.energy, run.wave.phase]);
   const stageTheme = getStageTheme(run.stage);
   const stageAffix = getStageAffix(run.stage);
   const blightCount = countBlightCells(run.board);
@@ -2005,6 +2084,7 @@ export default function App() {
               activeTile={activeTile}
               previewEval={previewEval}
               threatCoords={threatCoords}
+              strikeCoords={strikeCoords}
               bombTargeting={bombTargeting}
               bombHover={bombHover}
               swapMode={swapMode}
@@ -2056,8 +2136,8 @@ export default function App() {
           <div className="hidden sm:inline-block text-xs text-slate-400 text-center">
             {t(
               lang,
-              'Pick a unit, then tap a highlighted cell to deploy · The Matriarch crawls through her corruption toward your Core, spitting Blight — blast her path to interrupt · Kill her to clear the stage · Running dry triggers a Surge (+2 energy) · S Swap · tap a same-type unit to Merge.',
-              '选中兵种后点击高亮格部署 · 母体在腐化区内向核心爬行并喷吐腐化——炸掉她的路可以打断 · 击败母体才算通关 · 能量见底触发涌潮（+2 能量）· S 换位 · 点击相邻同型单位合成精锐。'
+              'Tap corruption to STRIKE it from your grid (2⚡, needs an adjacent unit/Core) · tap an empty cell to deploy, tap YOUR unit to replace it · units generate energy every 2 ticks · kill the Matriarch to win · S Swap · tap same-type units to Merge.',
+              '点击腐化格＝网络打击（2⚡，需与己方单位或核心相邻）· 点空格部署，点自己的单位＝替换部署 · 每个驻场单位每 2 回合产 1 能量 · 击杀母体通关 · S 换位 · 点击相邻同型单位合成精锐。'
             )}
           </div>
         </section>
