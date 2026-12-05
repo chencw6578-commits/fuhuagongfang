@@ -1635,9 +1635,11 @@ function drawBlightSilhouette(
     ctx.textBaseline = 'middle';
     ctx.fillText(String(hp), 0, -s * 0.32);
   } else if (kind === 'rift') {
-    const enraged = hp <= 1;
-    const maxHp = cell.maxHp ?? 4;
+    const maxHp = cell.maxHp ?? 10;
+    const enraged = hp <= Math.ceil(maxHp / 2);
     const pulse = 1 + 0.06 * Math.sin(timeSec * 5.2);
+    // The mother looms larger than every other corruption cell.
+    ctx.scale(1.16, 1.16);
 
     ctx.save();
     ctx.scale(pulse, 1);
@@ -1679,15 +1681,16 @@ function drawBlightSilhouette(
     ctx.fillStyle = enraged ? '#F87171' : '#F5D0FE';
     ctx.fill();
 
-    // Integrity pips
-    const pipW = s * 0.09;
-    const gap = s * 0.03;
-    const totalW = maxHp * pipW + (maxHp - 1) * gap;
-    for (let i = 0; i < maxHp; i += 1) {
-      const px = -totalW / 2 + i * (pipW + gap);
-      ctx.fillStyle = i < hp ? (enraged ? '#FB7185' : '#E879F9') : '#3F1D5C';
-      ctx.fillRect(px, s * 0.3, pipW, s * 0.055);
-    }
+    // Mother HP bar
+    const barW = s * 0.72;
+    const barH = s * 0.07;
+    ctx.fillStyle = 'rgba(9, 1, 15, 0.85)';
+    ctx.fillRect(-barW / 2, s * 0.34, barW, barH);
+    ctx.fillStyle = enraged ? '#FB7185' : '#E879F9';
+    ctx.fillRect(-barW / 2, s * 0.34, barW * Math.max(0, hp / maxHp), barH);
+    ctx.strokeStyle = enraged ? '#FDA4AF' : '#F0ABFC';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-barW / 2, s * 0.34, barW, barH);
 
     ctx.restore();
   } else {

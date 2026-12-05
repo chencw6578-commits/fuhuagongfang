@@ -107,7 +107,7 @@ export const HandTray: React.FC<HandTrayProps> = ({
 
         <div
           className={`min-h-[44px] px-2.5 py-1.5 rounded-lg border flex flex-col justify-center gap-1 select-none ${
-            riftHp !== null && riftHp <= 1
+            riftHp !== null && riftHp <= Math.ceil(riftMaxHp / 2)
               ? 'border-rose-400/80 bg-rose-950/50 text-rose-100'
               : isDeploy
               ? 'border-fuchsia-500/50 bg-fuchsia-950/35 text-fuchsia-100'
@@ -117,29 +117,27 @@ export const HandTray: React.FC<HandTrayProps> = ({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-bold leading-none">
               <Gem className="w-3.5 h-3.5 shrink-0" />
-              {t(language, 'Rift Integrity', '裂隙完整度')}
+              {t(language, 'Blight Matriarch', '腐化母体')}
             </span>
             <span className="font-mono-num text-[11px] font-extrabold leading-none">
               {riftHp === null ? '—' : `${riftHp}/${riftMaxHp}`}
             </span>
           </div>
-          <div className="flex items-center gap-1">
-            {Array.from({ length: riftMaxHp }).map((_, i) => (
-              <span
-                key={i}
-                className={`h-1.5 flex-1 rounded-sm ${
-                  riftHp !== null && i < riftHp
-                    ? riftHp <= 1
-                      ? 'bg-rose-400'
-                      : 'bg-fuchsia-400'
-                    : 'bg-slate-800'
-                }`}
-              />
-            ))}
+          <div className="h-1.5 w-full rounded-sm bg-slate-800 overflow-hidden">
+            <div
+              className={`h-full transition-all duration-300 ${
+                riftHp !== null && riftHp <= Math.ceil(riftMaxHp / 2)
+                  ? 'bg-rose-400 animate-pulse'
+                  : 'bg-fuchsia-400'
+              }`}
+              style={{
+                width: `${riftHp !== null ? Math.max(0, Math.min(100, (riftHp / Math.max(1, riftMaxHp)) * 100)) : 0}%`,
+              }}
+            />
           </div>
           <div
             className={`text-[10px] leading-tight truncate ${
-              riftHp !== null && riftHp <= 1
+              riftHp !== null && riftHp <= Math.ceil(riftMaxHp / 2)
                 ? 'text-rose-200 font-bold'
                 : isDeploy
                 ? 'text-fuchsia-200/80'
@@ -147,12 +145,12 @@ export const HandTray: React.FC<HandTrayProps> = ({
             }`}
           >
             {riftHp === null
-              ? t(language, 'Rift shattered — wave settling', '裂隙已破 · 本波结算中')
-              : riftHp <= 1
-              ? t(language, 'RIFT ENRAGED · surges reinforced', '裂隙狂暴 · 涌潮增援加强')
+              ? t(language, 'Matriarch slain — stage clearing', '母体已击杀 · 结算中')
+              : riftHp <= Math.ceil(riftMaxHp / 2)
+              ? t(language, 'MOTHER ENRAGED · corruption spreads faster', '母体狂暴 · 蔓延加快')
               : surgeCount > 0
               ? t(language, `Surge ×${surgeCount} · +2 energy refill`, `涌潮 ×${surgeCount} · 自动 +2 能量`)
-              : t(language, 'Break it to clear this wave', '击破它即可守住本波')}
+              : t(language, 'Kill the mother to clear the stage', '击败母体才算通关')}
           </div>
         </div>
       </div>

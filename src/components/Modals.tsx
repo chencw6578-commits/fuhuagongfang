@@ -266,12 +266,16 @@ export const UnitGuideModal: React.FC<UnitGuideModalProps> = ({
                 <BlightSilhouetteSvg kind="husk" hp={2} className="w-6 h-6" />
                 <span>{t(language, 'Husk (2)', '腐化怪(2血)')}</span>
               </div>
+              <div className="flex items-center gap-1.5">
+                <BlightSilhouetteSvg kind="rift" hp={10} className="w-6 h-6" />
+                <span>{t(language, 'Matriarch', '母体')}</span>
+              </div>
             </div>
             <p className="leading-relaxed text-purple-200/90">
               {t(
                 language,
-                'Every wave, one Rift (4 integrity) appears at a random spot — it is the SOURCE. Corruption creeps outward from it ring by ring, highlighted before it spreads. Anything engulfed is consumed: units die and rise again as corrupted Husks (2 HP); the Core takes damage when the front reaches it. Break the Rift and the wave ends instantly. When energy runs dry a SURGE refills +2 energy, but the front keeps creeping; at 1 integrity the enraged Rift spreads faster. Core HP is PERMANENT across the run and only repairs heal it — hit 0 and the run ends. If 30+ cells are corrupted the defense collapses too. Tap a same-type adjacent unit to MERGE into an Elite (+shield, frees a cell).',
-                '每波会在棋盘随机位置出现一个裂隙（4 点完整度）——它就是源头。腐化从裂隙向外一圈圈蔓延吞噬，蔓延前沿会提前高亮预告：被吞噬的格子若驻有友军，单位被吞噬后会化为【腐化怪】（2 血）重新站起；前沿推进到核心时核心掉血。击破裂隙，本波立即结束。能量见底会触发【涌潮】：+2 能量，但蔓延不会停止；裂隙只剩 1 点时进入狂暴、蔓延更快。核心 HP 跨关永久累积，只有维修才能回复，归零即败；腐化占满 30 格防线同样崩溃。点击相邻同型单位可【合并】为精锐（护盾+1、腾出格子）。'
+                'Every stage there is ONE Blight Matriarch — the SOURCE. It anchors at a random spot, spreads corruption outward ring by ring (highlighted before it spreads), and consumes whatever the front touches: units rise again as corrupted Husks (2 HP); the Core takes damage when the front reaches it. The stage is only cleared when the Matriarch itself DIES. At half HP the mother enrages and spreads faster. When energy runs dry a SURGE refills +2 energy, but the corruption keeps creeping. Core HP is PERMANENT across the run and only repairs heal it — hit 0 and the run ends. If 30+ cells are corrupted the defense collapses too. Tap a same-type adjacent unit to MERGE into an Elite (+shield, frees a cell).',
+                '每一关只有一个【腐化母体】——它就是源头。母体会在随机位置扎根，向外一圈圈蔓延腐化（蔓延前沿会提前高亮预告），前沿吞噬到什么，什么就遭殃：友军被吞噬后会化为【腐化怪】（2 血）重新站起；前沿推进到核心时核心掉血。击败母体本身，这一关才算通关。母体血量低于一半时进入狂暴、蔓延加快。能量见底会触发【涌潮】：+2 能量，但蔓延不会停止。核心 HP 跨关永久累积，只有维修才能回复，归零即败；腐化占满 30 格防线同样崩溃。点击相邻同型单位可【合并】为精锐（护盾+1、腾出格子）。'
               )}
             </p>
           </div>

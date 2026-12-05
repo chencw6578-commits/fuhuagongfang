@@ -4,7 +4,7 @@ import { getStageCorePos } from '../game/stageThemes';
 import { PersistentStats, RunState } from '../game/types';
 
 // v4: wave-defense structure (loadout + wave state). Older saves are dropped.
-const RUN_STORAGE_KEY = 'block_rogue_siege_run_v7';
+const RUN_STORAGE_KEY = 'block_rogue_siege_run_v8';
 const STATS_STORAGE_KEY = 'block_rogue_stats_v1';
 
 export const DEFAULT_STATS: PersistentStats = {

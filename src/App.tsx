@@ -1342,19 +1342,19 @@ export default function App() {
                       : 'bg-amber-950/90 border-amber-500/70 text-amber-200'
                   }`}
                 >
-                  {t(lang, `W${run.wave.index}/${run.wave.total}`, `波${run.wave.index}/${run.wave.total}`)}
+                  {t(lang, 'Matriarch Siege', '母体围剿')}
                 </span>
                 {riftInfo && (
                   <span
-                    title={t(lang, 'Rift integrity — break it to clear this wave', '裂隙完整度 — 击破即守住本波')}
+                    title={t(lang, 'Blight Matriarch HP — kill it to clear the stage', '腐化母体生命 — 击败母体即通关')}
                     className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-extrabold text-[11px] border shrink-0 ${
-                      riftInfo.hp <= 1
+                      riftInfo.hp <= Math.ceil(riftInfo.maxHp / 2)
                         ? 'bg-rose-950/90 border-rose-400 text-rose-200 animate-pulse'
                         : 'bg-fuchsia-950/90 border-fuchsia-500/70 text-fuchsia-200'
                     }`}
                   >
                     <Gem className="w-3 h-3" />
-                    {riftInfo.hp}/{riftInfo.maxHp}
+                    {t(lang, 'Mother', '母体')} {riftInfo.hp}/{riftInfo.maxHp}
                   </span>
                 )}
                 <span
@@ -2056,8 +2056,8 @@ export default function App() {
           <div className="hidden sm:inline-block text-xs text-slate-400 text-center">
             {t(
               lang,
-              'Pick a unit, then tap a highlighted cell to deploy · Corruption creeps out of the Rift and engulfs whatever is highlighted · Break the Rift to clear the wave · Running dry triggers a Surge (+2 energy) · S Swap · tap a same-type unit to Merge.',
-              '选中兵种后点击高亮格部署 · 腐化从裂隙向外蔓延，吞噬高亮格的东西 · 击破裂隙即守住本波 · 能量见底触发涌潮（+2 能量）· S 换位 · 点击相邻同型单位合成精锐。'
+              'Pick a unit, then tap a highlighted cell to deploy · The Blight Matriarch creeps corruption outward and engulfs whatever is highlighted · Kill the Mother to clear the stage · Running dry triggers a Surge (+2 energy) · S Swap · tap a same-type unit to Merge.',
+              '选中兵种后点击高亮格部署 · 腐化母体不断向外蔓延，吞噬高亮格的东西 · 击败母体才算通关 · 能量见底触发涌潮（+2 能量）· S 换位 · 点击相邻同型单位合成精锐。'
             )}
           </div>
         </section>

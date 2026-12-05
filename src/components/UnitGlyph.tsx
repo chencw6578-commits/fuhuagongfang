@@ -195,6 +195,29 @@ export const BlightSilhouetteSvg: React.FC<BlightSilhouetteProps> = ({
           </text>
         </g>
       )}
+      {kind === 'rift' && (
+        <g>
+          <polygon
+            points="32,4 40,14 52,12 50,24 60,32 50,40 52,52 40,50 32,60 24,50 12,52 14,40 4,32 14,24 12,12 24,14"
+            fill="#3B0764"
+            stroke="#E879F9"
+            strokeWidth="2"
+          />
+          <ellipse cx="32" cy="32" rx="8" ry="13" fill="#09010F" stroke="#F0ABFC" strokeWidth="1.5" />
+          <path d="M32 20 L29 32 L32 44 L35 32 Z" fill="#F5D0FE" />
+          <text
+            x="32"
+            y="36"
+            textAnchor="middle"
+            fontSize="13"
+            fontWeight="800"
+            fill="#FFFFFF"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            {hp}
+          </text>
+        </g>
+      )}
       {kind === 'hive' && (
         <g>
           <path d="M14 48 L22 20 L32 10 L42 20 L50 48 Z" fill="#3B0764" stroke="#1E0638" strokeWidth="2.2" />

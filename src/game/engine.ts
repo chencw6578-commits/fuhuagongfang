@@ -48,6 +48,7 @@ import {
   getTotalWaves,
   getWaveBoss,
   getWaveEnergy,
+  getMotherMaxHp,
   getWavePlan,
   WaveEnemySpec,
 } from './wavePlan';
@@ -1785,11 +1786,11 @@ export function computeEnemyIntents(
   }
 
   // 2) Then it creeps outward, engulfing the empty cells closest to the Core.
-  //    The enRaged Rift (1 integrity) pushes the front harder.
+  //    An enRaged mother (at or below half HP) pushes the front harder.
   const riftInfo = getRiftInfo(board);
   let spreadBudget =
-    2 + (state.wave.index >= 2 ? 1 : 0) + (state.wave.index >= 3 ? 1 : 0);
-  if (riftInfo && riftInfo.hp <= 1) spreadBudget += 1;
+    2 + (state.wave.index >= 2 ? 1 : 0) + (state.stage >= 3 ? 1 : 0);
+  if (riftInfo && riftInfo.hp <= Math.ceil(riftInfo.maxHp / 2)) spreadBudget += 1;
   for (const pt of ordered) {
     if (spreadBudget <= 0) break;
     if (isCoreCell(pt.r, pt.c, core)) continue;
@@ -1862,12 +1863,13 @@ function spawnWaveBlob(
   for (let i = 0; i < spec.spores; i += 1) place('spore', 1);
 }
 
-// The rift is the wave's visible win condition. It is placed randomly among
-// valid anchor cells, so each run offers a different tactical layout.
+// The mother is the stage's single win condition. It anchors at a random
+// valid cell, so each run offers a different tactical layout.
 function spawnWaveRift(
   board: Board,
   spec: WaveEnemySpec,
-  core: { r: number; c: number }
+  core: { r: number; c: number },
+  motherHp: number
 ): Coord | null {
   const candidates: Coord[] = [];
   const seen = new Set<string>();
@@ -1891,7 +1893,7 @@ function spawnWaveRift(
 
   const pt = shuffle(candidates)[0];
   if (!pt) return null;
-  board[pt.r][pt.c] = makeBlightCell('rift', 4);
+  board[pt.r][pt.c] = makeBlightCell('rift', motherHp);
   return pt;
 }
 
@@ -1900,7 +1902,7 @@ export function startWave(state: RunState, waveIndex = 1): RunState {
   const spec = plan.waves[Math.min(waveIndex - 1, plan.waves.length - 1)];
   const total = getTotalWaves(state.stage);
   const board = cloneBoard(state.board);
-  const riftCoord = spawnWaveRift(board, spec, state.core);
+  const riftCoord = spawnWaveRift(board, spec, state.core, getMotherMaxHp(state.stage));
   spawnWaveBlob(board, spec, state.core, riftCoord);
 
   const base = getWaveEnergy(state.stage, waveIndex - 1);
@@ -1910,7 +1912,8 @@ export function startWave(state: RunState, waveIndex = 1): RunState {
     maxEnergy: base + carryover,
     carryoverCap: 3,
   };
-  const boss = spec.bossId ? { id: spec.bossId } : null;
+  const bossId = getWaveBoss(state.stage) ?? spec.bossId ?? null;
+  const boss = bossId ? { id: bossId } : null;
   const loadout = createLoadout(state.stage, state.blockMods.mod_enchant_craft || 0);
 
   const wave: WaveState = {
