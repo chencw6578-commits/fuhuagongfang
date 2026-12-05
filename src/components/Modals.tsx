@@ -91,8 +91,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         <p className="text-sm sm:text-base text-slate-300 mt-3 max-w-lg leading-relaxed">
           {t(
             language,
-            'Hold back the creeping Blight! Deploy Pincer Sentinels, Pulse Towers, Ram Titans & Blast Charges — but Blight reacts after EVERY card, creeping toward the Core Beacon. If the Core falls or Blight fills 30 cells, you lose. Each stage has its own map theme, core position and affix — watch the badge!',
-            '阻击不断蔓延的暗紫腐化！部署夹击哨兵、脉冲塔、重锤推土机与爆破弹——但每部署一张牌，腐化就会立刻向核心信标推进。核心被摧毁或腐化占满 30 格即告败北！每一关都有专属地图主题、核心方位与词缀——留意关卡徽章！'
+            'Hunt the Blight Matriarch! She crawls through her corruption toward your Core, spewing Blight — destroy her before the pool swallows the board. Core damage is permanent; 30 corrupted cells means defeat.',
+            '猎杀腐化母体！她会在自己的腐化区内向你的核心爬行，一路喷吐腐化——在她的毒池吞没棋盘之前击杀她。核心受伤永久累积，腐化满 30 格即告失败。'
           )}
         </p>
 

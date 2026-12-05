@@ -774,6 +774,138 @@ function drawCoreBeacon(
 // =========================================================================
 // LAYER 2: BLIGHT CORRUPTION GROUND STAINS, HYPHAE & SPREAD THREAT WARNINGS
 // =========================================================================
+
+// Liquid corruption body: merges every blight cell into one continuous,
+// breathing viscous mass underneath the individual creatures. Open edges get
+// wobbling meniscus bulges (liquid tension), corners get rounded, and slow
+// bubbles drift inside the pool.
+function drawCorruptionLiquid(
+  ctx: CanvasRenderingContext2D,
+  geom: BoardGeometry,
+  renderBoard: Board,
+  animPhase: AnimMachinePhase,
+  spreadProgress: number,
+  infectedCoords: Coord[],
+  timeSec: number
+) {
+  const infectedKeySet = new Set(infectedCoords.map((pt) => `${pt.r},${pt.c}`));
+  const isBlightAt = (r: number, c: number): boolean => {
+    if (r < 0 || r >= GRID_SIZE || c < 0 || c >= GRID_SIZE) return false;
+    return renderBoard[r][c]?.faction === 'blight';
+  };
+
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      const cell = renderBoard[r]?.[c];
+      if (!cell || cell.faction !== 'blight') continue;
+      if (animPhase === 'SPREAD' && infectedKeySet.has(`${r},${c}`) && spreadProgress < 0.65) {
+        continue;
+      }
+      const alpha =
+        animPhase === 'SPREAD' && infectedKeySet.has(`${r},${c}`)
+          ? Math.max(0, Math.min(1, (spreadProgress - 0.65) / 0.35))
+          : 1;
+      if (alpha <= 0) continue;
+
+      const { x, y } = getCellTopLeft(geom, r, c);
+      const s = geom.cellSize;
+      const seed = r * 13.7 + c * 7.3;
+      const bulge = (0.1 + 0.035 * Math.sin(timeSec * 1.7 + seed)) * s;
+      const nb = {
+        up: isBlightAt(r - 1, c),
+        down: isBlightAt(r + 1, c),
+        left: isBlightAt(r, c - 1),
+        right: isBlightAt(r, c + 1),
+      };
+      const os = 0.8; // seam-covering overshoot toward blight neighbors
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      // Flat liquid interior, spilling slightly into neighbor cells so the
+      // union reads as one seamless pool.
+      ctx.fillStyle = 'rgba(76, 29, 149, 0.62)';
+      ctx.fillRect(
+        x - (nb.left ? os : 0),
+        y - (nb.up ? os : 0),
+        s + (nb.left ? os : 0) + (nb.right ? os : 0),
+        s + (nb.up ? os : 0) + (nb.down ? os : 0)
+      );
+
+      // Meniscus bulges swelling outward on open edges.
+      const drawMeniscus = (
+        ax: number,
+        ay: number,
+        bx: number,
+        by: number,
+        mx: number,
+        my: number
+      ) => {
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.quadraticCurveTo(mx, my, bx, by);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(76, 29, 149, 0.62)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.quadraticCurveTo(mx, my, bx, by);
+        ctx.strokeStyle = 'rgba(216, 180, 254, 0.4)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      };
+      if (!nb.up) {
+        drawMeniscus(x, y, x + s, y, x + s / 2 + Math.sin(timeSec * 1.1 + seed) * s * 0.05, y - bulge);
+      }
+      if (!nb.down) {
+        drawMeniscus(x, y + s, x + s, y + s, x + s / 2 - Math.sin(timeSec * 1.3 + seed + 2) * s * 0.05, y + s + bulge);
+      }
+      if (!nb.left) {
+        drawMeniscus(x, y, x, y + s, x - bulge, y + s / 2 + Math.sin(timeSec * 1.5 + seed + 4) * s * 0.05);
+      }
+      if (!nb.right) {
+        drawMeniscus(x + s, y, x + s, y + s, x + s + bulge, y + s / 2 - Math.sin(timeSec * 0.9 + seed + 6) * s * 0.05);
+      }
+
+      // Rounded corners where the liquid edge turns.
+      const cornerR = (openCount: number) =>
+        (openCount === 2 ? 0.2 : openCount === 1 ? 0.13 : 0) * s *
+        (1 + 0.12 * Math.sin(timeSec * 1.9 + seed));
+      const corners: Array<{ px: number; py: number; open: number }> = [
+        { px: x, py: y, open: (nb.up ? 0 : 1) + (nb.left ? 0 : 1) },
+        { px: x + s, py: y, open: (nb.up ? 0 : 1) + (nb.right ? 0 : 1) },
+        { px: x, py: y + s, open: (nb.down ? 0 : 1) + (nb.left ? 0 : 1) },
+        { px: x + s, py: y + s, open: (nb.down ? 0 : 1) + (nb.right ? 0 : 1) },
+      ];
+      for (const corner of corners) {
+        if (corner.open === 0) continue;
+        ctx.beginPath();
+        ctx.arc(corner.px, corner.py, cornerR(corner.open), 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(76, 29, 149, 0.62)';
+        ctx.fill();
+      }
+
+      // Slow drifting bubbles: the pool feels alive and viscous.
+      if ((r * 5 + c * 3) % 4 < 2) {
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.32)';
+        const drift = (k: number) => ({
+          dx: Math.sin(timeSec * 0.8 + seed * 0.7 + k * 2.1) * s * 0.16,
+          dy: Math.cos(timeSec * 0.65 + seed + k * 1.7) * s * 0.16,
+          rr: (0.07 + 0.03 * Math.sin(timeSec * 1.4 + k * 3 + seed)) * s,
+        });
+        for (const k of [1, 2]) {
+          const b = drift(k);
+          ctx.beginPath();
+          ctx.arc(x + s / 2 + b.dx, y + s / 2 + b.dy, Math.max(1.2, b.rr), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+    }
+  }
+}
+
 function drawLayer2BlightAndThreats(
   ctx: CanvasRenderingContext2D,
   geom: BoardGeometry,
@@ -980,6 +1112,9 @@ function drawLayer2BlightAndThreats(
       ctx.restore();
     }
   }
+
+  // 1b. Liquid corruption body pooling beneath the creatures.
+  drawCorruptionLiquid(ctx, geom, renderBoard, animPhase, spreadProgress, infectedCoords, timeSec);
 
   // 2. Breathing next-turn spread warnings (IDLE / PREVIEW)
   if (animPhase !== 'SPREAD') {
