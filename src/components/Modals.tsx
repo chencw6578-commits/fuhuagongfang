@@ -249,7 +249,7 @@ export const UnitGuideModal: React.FC<UnitGuideModalProps> = ({
             <div className="font-bold text-purple-200 mb-1.5">
               {t(language, 'Enemy Blight Threats', '敌方腐化单位说明')}
             </div>
-            <div className="flex items-center gap-3 mb-2">
+            <div className="flex flex-wrap items-center gap-3 mb-2">
               <div className="flex items-center gap-1.5">
                 <BlightSilhouetteSvg kind="spore" className="w-6 h-6" />
                 <span>{t(language, 'Spore (1)', '孢子(1血)')}</span>
@@ -262,12 +262,16 @@ export const UnitGuideModal: React.FC<UnitGuideModalProps> = ({
                 <BlightSilhouetteSvg kind="hive" hp={3} className="w-6 h-6" />
                 <span>{t(language, 'Hive (2–3)', '母巢(2~3血)')}</span>
               </div>
+              <div className="flex items-center gap-1.5">
+                <BlightSilhouetteSvg kind="husk" hp={2} className="w-6 h-6" />
+                <span>{t(language, 'Husk (2)', '腐化怪(2血)')}</span>
+              </div>
             </div>
             <p className="leading-relaxed text-purple-200/90">
               {t(
                 language,
-                'Each wave spawns a Rift (4 integrity) somewhere on the board — break it and the wave ends instantly. Every deployment triggers one telegraphed enemy action. When energy runs dry a SURGE refills +2 energy and pours reinforcements out of the Rift; at 1 integrity the Rift becomes enraged. Core HP is PERMANENT across the run and only repairs heal it — hit 0 and the run ends. If 30+ cells are corrupted the defense collapses too. Rock blocks movement; Repair Pads restore shields during the fight; Barrier tiles resist infection. Tap a same-type adjacent unit to MERGE into an Elite (+shield, frees a cell).',
-                '每波会在棋盘随机位置生成一个裂隙（4 点完整度）——击破它，本波立即结束。每次部署后腐化都会按预告意图行动。能量见底会触发【涌潮】：+2 能量，并从裂隙涌出增援；裂隙只剩 1 点时进入狂暴。核心 HP 跨关永久累积，只有维修才能回复，归零即败；腐化占满 30 格防线同样崩溃。岩石阻挡移动；交战时维修台恢复护盾；屏障格免疫感染。点击相邻同型单位可【合并】为精锐（护盾+1、腾出格子）。'
+                'Every wave, one Rift (4 integrity) appears at a random spot — it is the SOURCE. Corruption creeps outward from it ring by ring, highlighted before it spreads. Anything engulfed is consumed: units die and rise again as corrupted Husks (2 HP); the Core takes damage when the front reaches it. Break the Rift and the wave ends instantly. When energy runs dry a SURGE refills +2 energy, but the front keeps creeping; at 1 integrity the enraged Rift spreads faster. Core HP is PERMANENT across the run and only repairs heal it — hit 0 and the run ends. If 30+ cells are corrupted the defense collapses too. Tap a same-type adjacent unit to MERGE into an Elite (+shield, frees a cell).',
+                '每波会在棋盘随机位置出现一个裂隙（4 点完整度）——它就是源头。腐化从裂隙向外一圈圈蔓延吞噬，蔓延前沿会提前高亮预告：被吞噬的格子若驻有友军，单位被吞噬后会化为【腐化怪】（2 血）重新站起；前沿推进到核心时核心掉血。击破裂隙，本波立即结束。能量见底会触发【涌潮】：+2 能量，但蔓延不会停止；裂隙只剩 1 点时进入狂暴、蔓延更快。核心 HP 跨关永久累积，只有维修才能回复，归零即败；腐化占满 30 格防线同样崩溃。点击相邻同型单位可【合并】为精锐（护盾+1、腾出格子）。'
               )}
             </p>
           </div>

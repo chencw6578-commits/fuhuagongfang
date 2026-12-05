@@ -171,6 +171,30 @@ export const BlightSilhouetteSvg: React.FC<BlightSilhouetteProps> = ({
           </text>
         </g>
       )}
+      {kind === 'husk' && (
+        <g>
+          <path
+            d="M18 50 Q14 34 24 28 Q20 14 34 18 Q48 12 46 26 Q56 32 48 44 Q44 54 32 52 Q22 56 18 50 Z"
+            fill="#3F0D2B"
+            stroke="#1B040F"
+            strokeWidth="2.2"
+          />
+          <circle cx="26" cy="30" r="4.5" fill="#F43F5E" stroke="#881337" strokeWidth="1.4" />
+          <circle cx="40" cy="34" r="3.4" fill="#FB7185" stroke="#881337" strokeWidth="1.2" />
+          <path d="M24 44 Q32 48 44 42" stroke="#FB7185" strokeWidth="1.6" fill="none" strokeLinecap="round" />
+          <text
+            x="32"
+            y="26"
+            textAnchor="middle"
+            fontSize="12"
+            fontWeight="800"
+            fill="#FDA4AF"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            {hp}
+          </text>
+        </g>
+      )}
       {kind === 'hive' && (
         <g>
           <path d="M14 48 L22 20 L32 10 L42 20 L50 48 Z" fill="#3B0764" stroke="#1E0638" strokeWidth="2.2" />

@@ -242,7 +242,16 @@ function pickWeightedEnchantment(): TileEnchantment {
 
 function makeBlightCell(kind: BlightKind, hpOverride?: number): Cell {
   const hp =
-    hpOverride ?? (kind === 'rift' ? 4 : kind === 'hive' ? 2 : kind === 'thorn' ? 2 : 1);
+    hpOverride ??
+    (kind === 'rift'
+      ? 4
+      : kind === 'hive'
+      ? 2
+      : kind === 'thorn'
+      ? 2
+      : kind === 'husk'
+      ? 2
+      : 1);
   return {
     id: nextUid(kind),
     faction: 'blight',
@@ -1700,8 +1709,13 @@ function performGarrisonActions(state: RunState, board: Board): { kills: number;
 // ==========================================================================
 
 // Recompute the telegraph for the current board. Pure & deterministic: the
-// assault resolution replays the exact same intents, so "what you see is what
-// hits you".
+// tick replays the exact same plan, so "what you see is what hits you".
+//
+// INFECTION MODEL — corruption no longer walks. Every living Blight cell
+// (including the Rift, the source) pushes a creeping front outward:
+//   1) Anything the front already touches gets battered (Core & units).
+//   2) Then the front engulfs the nearest empty cells, spreading one ring
+//      at a time. Units consumed this way rise again as corrupted Husks.
 export function computeEnemyIntents(
   state: RunState,
   board: Board,
@@ -1712,74 +1726,83 @@ export function computeEnemyIntents(
   const coreDmg = bossId ? 2 : 1;
   const shieldDmg = bossId === 'shield_breaker' ? 2 : 1;
 
+  // Infection front: every cell orthogonally adjacent to living corruption.
+  const frontier = new Map<string, { r: number; c: number; sources: Coord[] }>();
   for (let r = 0; r < GRID_SIZE; r += 1) {
     for (let c = 0; c < GRID_SIZE; c += 1) {
       const cell = board[r][c];
       if (!cell || cell.faction !== 'blight') continue;
-
-      // 1) Batter the Core if orthogonally adjacent
-      let acted = false;
-      for (const d of ORTHO_DIRS) {
-        const nr = r + d.dr;
-        const nc = c + d.dc;
-        if (isCoreCell(nr, nc, core)) {
-          intents.push({
-            id: nextUid('intent'),
-            origin: { r, c },
-            target: { r: nr, c: nc },
-            kind: 'strike_core',
-            dmg: coreDmg,
-          });
-          acted = true;
-          break;
-        }
-      }
-      if (acted) continue;
-
-      // 2) Strike an adjacent friendly unit
-      for (const d of ORTHO_DIRS) {
-        const nr = r + d.dr;
-        const nc = c + d.dc;
-        if (inBounds(nr, nc) && board[nr][nc]?.faction === 'unit') {
-          intents.push({
-            id: nextUid('intent'),
-            origin: { r, c },
-            target: { r: nr, c: nc },
-            kind: 'strike_unit',
-            dmg: shieldDmg,
-          });
-          acted = true;
-          break;
-        }
-      }
-      if (acted) continue;
-
-      // Rifts are immovable objectives: they only batter adjacent targets.
-      if (cell.blightKind === 'rift') continue;
-
-      // 3) Crawl one step toward the Core along the shortest open lane
-      let best: Coord | null = null;
-      let bestDist = Math.abs(r - core.r) + Math.abs(c - core.c);
       for (const d of ORTHO_DIRS) {
         const nr = r + d.dr;
         const nc = c + d.dc;
         if (!inBounds(nr, nc)) continue;
-        if (isCoreCell(nr, nc, core)) continue;
-        if (board[nr][nc] !== null) continue;
-        const dist = Math.abs(nr - core.r) + Math.abs(nc - core.c);
-        if (dist < bestDist) {
-          bestDist = dist;
-          best = { r: nr, c: nc };
-        }
+        const occupant = board[nr][nc];
+        const isCore = isCoreCell(nr, nc, core);
+        // The front can reach: empty ground, friendly units (to consume),
+        // and the Core itself. Other corruption/rocks are impassable.
+        const reachable = isCore || occupant === null || occupant.faction === 'unit';
+        if (!reachable) continue;
+        const k = `${nr},${nc}`;
+        const entry = frontier.get(k) ?? { r: nr, c: nc, sources: [] as Coord[] };
+        entry.sources.push({ r, c });
+        frontier.set(k, entry);
       }
+    }
+  }
+
+  const distToCore = (pt: { r: number; c: number }) =>
+    Math.abs(pt.r - core.r) + Math.abs(pt.c - core.c);
+  const ordered = [...frontier.values()].sort(
+    (a, b) => distToCore(a) - distToCore(b) || a.r - b.r || a.c - b.c
+  );
+
+  // 1) The corruption batters whatever it already touches.
+  let coreStrikes = 0;
+  let unitStrikes = 0;
+  for (const pt of ordered) {
+    const occupant = board[pt.r][pt.c];
+    if (isCoreCell(pt.r, pt.c, core)) {
+      if (coreStrikes >= 2) continue;
+      coreStrikes += 1;
       intents.push({
         id: nextUid('intent'),
-        origin: { r, c },
-        target: best ?? { r, c },
-        kind: 'advance',
+        origin: pt.sources[0],
+        target: { r: pt.r, c: pt.c },
+        kind: 'strike_core',
+        dmg: coreDmg,
+      });
+    } else if (occupant?.faction === 'unit') {
+      if (unitStrikes >= 3) continue;
+      unitStrikes += 1;
+      intents.push({
+        id: nextUid('intent'),
+        origin: pt.sources[0],
+        target: { r: pt.r, c: pt.c },
+        kind: 'strike_unit',
+        dmg: shieldDmg,
       });
     }
   }
+
+  // 2) Then it creeps outward, engulfing the empty cells closest to the Core.
+  //    The enRaged Rift (1 integrity) pushes the front harder.
+  const riftInfo = getRiftInfo(board);
+  let spreadBudget =
+    2 + (state.wave.index >= 2 ? 1 : 0) + (state.wave.index >= 3 ? 1 : 0);
+  if (riftInfo && riftInfo.hp <= 1) spreadBudget += 1;
+  for (const pt of ordered) {
+    if (spreadBudget <= 0) break;
+    if (isCoreCell(pt.r, pt.c, core)) continue;
+    if (board[pt.r][pt.c] !== null) continue; // unit strikes already queued
+    spreadBudget -= 1;
+    intents.push({
+      id: nextUid('intent'),
+      origin: pt.sources[0],
+      target: { r: pt.r, c: pt.c },
+      kind: 'spawn',
+    });
+  }
+
   return intents;
 }
 
@@ -1793,41 +1816,40 @@ function refreshIntents(state: RunState): RunState {
   };
 }
 
-function spawnWaveEnemies(
+// The infection starts as a tight blob around the wave's Rift, laid out in
+// BFS ring order so the corruption visibly radiates from that single point.
+function spawnWaveBlob(
   board: Board,
   spec: WaveEnemySpec,
   core: { r: number; c: number },
-  extraRifts: Coord[] = []
+  rift: Coord | null
 ): void {
-  // Prefer spawn cells hugging the wave's rifts, then fall back to any empty cell.
-  const preferred: Coord[] = [];
-  const seen = new Set<string>();
-  const push = (r: number, c: number) => {
-    if (!inBounds(r, c) || isCoreCell(r, c, core)) return;
-    if (board[r][c] !== null) return;
-    const k = `${r},${c}`;
-    if (seen.has(k)) return;
-    seen.add(k);
-    preferred.push({ r, c });
-  };
-  for (const rift of [...extraRifts, ...spec.rifts]) {
-    push(rift.r, rift.c);
-    for (const d of ORTHO_DIRS) push(rift.r + d.dr, rift.c + d.dc);
-  }
-  const fallback: Coord[] = [];
-  for (let r = 0; r < GRID_SIZE; r += 1) {
-    for (let c = 0; c < GRID_SIZE; c += 1) {
-      if (board[r][c] === null && !isCoreCell(r, c, core)) fallback.push({ r, c });
+  if (!rift) return;
+  const ringOrder: Coord[] = [];
+  const seen = new Set<string>([`${rift.r},${rift.c}`]);
+  let ring: Coord[] = [rift];
+  while (ring.length > 0 && ringOrder.length < 12) {
+    const next: Coord[] = [];
+    for (const pt of ring) {
+      for (const d of ORTHO_DIRS) {
+        const nr = pt.r + d.dr;
+        const nc = pt.c + d.dc;
+        if (!inBounds(nr, nc) || isCoreCell(nr, nc, core)) continue;
+        if (board[nr][nc] !== null) continue;
+        const k = `${nr},${nc}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        next.push({ r: nr, c: nc });
+        ringOrder.push({ r: nr, c: nc });
+      }
     }
+    ring = next;
   }
-  const pool = [
-    ...shuffle(preferred),
-    ...shuffle(fallback).filter((pt) => !seen.has(`${pt.r},${pt.c}`)),
-  ];
+
   let idx = 0;
   const place = (kind: BlightKind, hp: number) => {
-    while (idx < pool.length) {
-      const pt = pool[idx];
+    while (idx < ringOrder.length) {
+      const pt = ringOrder[idx];
       idx += 1;
       if (board[pt.r][pt.c] === null) {
         board[pt.r][pt.c] = makeBlightCell(kind, hp);
@@ -1879,7 +1901,7 @@ export function startWave(state: RunState, waveIndex = 1): RunState {
   const total = getTotalWaves(state.stage);
   const board = cloneBoard(state.board);
   const riftCoord = spawnWaveRift(board, spec, state.core);
-  spawnWaveEnemies(board, spec, state.core, riftCoord ? [riftCoord] : []);
+  spawnWaveBlob(board, spec, state.core, riftCoord);
 
   const base = getWaveEnergy(state.stage, waveIndex - 1);
   const carryover = waveIndex > 1 ? Math.min(3, Math.max(0, state.wave.budget.energy)) : 0;
@@ -1982,45 +2004,6 @@ export function applyDeployUnit(
   return { nextState: refreshIntents(next), feedback: evalRes.feedback };
 }
 
-function spawnSurgeReinforcements(
-  board: Board,
-  rift: RiftInfo,
-  core: { r: number; c: number },
-  count: number,
-  surgeCount: number
-): Coord[] {
-  const candidates: Coord[] = [];
-  const seen = new Set<string>();
-  const consider = (r: number, c: number) => {
-    if (!inBounds(r, c) || isCoreCell(r, c, core)) return;
-    if (board[r][c] !== null) return;
-    const k = `${r},${c}`;
-    if (seen.has(k)) return;
-    seen.add(k);
-    candidates.push({ r, c });
-  };
-  for (const d of ORTHO_DIRS) consider(rift.r + d.dr, rift.c + d.dc);
-  for (let r = 0; r < GRID_SIZE; r += 1) {
-    for (let c = 0; c < GRID_SIZE; c += 1) consider(r, c);
-  }
-
-  // Prefer cells close to the rift so the surge visibly pours out of it.
-  const pool = shuffle(candidates).sort((a, b) => {
-    const da = Math.abs(a.r - rift.r) + Math.abs(a.c - rift.c);
-    const db = Math.abs(b.r - rift.r) + Math.abs(b.c - rift.c);
-    return da - db;
-  });
-
-  const out: Coord[] = [];
-  for (let i = 0; i < count && i < pool.length; i += 1) {
-    const pt = pool[i];
-    const kind: BlightKind = surgeCount >= 4 && i === 0 ? 'thorn' : 'spore';
-    board[pt.r][pt.c] = makeBlightCell(kind, kind === 'thorn' ? 2 : 1);
-    out.push(pt);
-  }
-  return out;
-}
-
 // Continuous loop: one enemy action tick, replayed from the telegraph the
 // player saw before deploying. The wave ends when the Rift is destroyed.
 export function resolveEnemyTick(
@@ -2062,7 +2045,7 @@ export function resolveEnemyTick(
             dmg,
           };
           if (nextShield <= 0) {
-            board[intent.target.r][intent.target.c] = makeBlightCell('spore', 1);
+            board[intent.target.r][intent.target.c] = makeBlightCell('husk', 2);
             event.killedUnit = true;
           } else {
             board[intent.target.r][intent.target.c] = { ...target, shieldHp: nextShield };
@@ -2070,13 +2053,36 @@ export function resolveEnemyTick(
           events.push(event);
         }
       } else {
-        const dest = board[intent.target.r][intent.target.c];
-        const sameCell =
-          intent.origin.r === intent.target.r && intent.origin.c === intent.target.c;
-        if (!sameCell && dest === null) {
-          board[intent.target.r][intent.target.c] = source;
-          board[intent.origin.r][intent.origin.c] = null;
-          events.push({ kind: 'advance', from: intent.origin, to: intent.target });
+        // Infection creep: engulf the telegraphed cell. Whatever is there when
+        // the front arrives takes the hit — a fresh deployment blocks the
+        // spread by soaking the hit instead.
+        const tr = intent.target.r;
+        const tc = intent.target.c;
+        const occupant = board[tr][tc];
+        if (isCoreCell(tr, tc, core)) {
+          const dmg = intent.dmg ?? 1;
+          core.hp = Math.max(0, core.hp - dmg);
+          coreDamage += dmg;
+          events.push({ kind: 'strike_core', from: intent.origin, to: intent.target, dmg });
+        } else if (occupant?.faction === 'unit') {
+          const dmg = intent.dmg ?? 1;
+          const nextShield = (occupant.shieldHp || 1) - dmg;
+          const event: AssaultEvent = {
+            kind: 'strike_unit',
+            from: intent.origin,
+            to: intent.target,
+            dmg,
+          };
+          if (nextShield <= 0) {
+            board[tr][tc] = makeBlightCell('husk', 2);
+            event.killedUnit = true;
+          } else {
+            board[tr][tc] = { ...occupant, shieldHp: nextShield };
+          }
+          events.push(event);
+        } else if (occupant === null) {
+          board[tr][tc] = makeBlightCell('spore', 1);
+          events.push({ kind: 'spawn', from: intent.origin, to: intent.target });
         }
       }
     }
@@ -2100,7 +2106,8 @@ export function resolveEnemyTick(
   const stageCleared = waveCleared && state.wave.index >= state.wave.total;
 
   // The wave no longer ends because the player ran dry. Instead, an empty
-  // budget triggers a SURGE: +2 energy and fresh Blight pour from the Rift.
+  // budget triggers a SURGE: +2 energy so the player can keep deploying, while
+  // the infection front keeps creeping outward.
   let surgeCount = state.wave.surgeCount;
   let surged = false;
   let energy = state.wave.budget.energy;
@@ -2108,21 +2115,6 @@ export function resolveEnemyTick(
     surged = true;
     surgeCount += 1;
     energy = Math.min(state.wave.budget.maxEnergy, energy + 2);
-    const spawnCount = 1 + (surgeCount >= 3 ? 1 : 0) + (riftAfter.hp <= 1 ? 1 : 0);
-    const spawned = spawnSurgeReinforcements(
-      board,
-      riftAfter,
-      state.core,
-      spawnCount,
-      surgeCount
-    );
-    for (const pt of spawned) {
-      events.push({
-        kind: 'spawn',
-        from: { r: riftAfter.r, c: riftAfter.c },
-        to: pt,
-      });
-    }
   }
 
   let phase: RunState['phase'] = state.phase;

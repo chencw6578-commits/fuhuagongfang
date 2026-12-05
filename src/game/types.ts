@@ -10,7 +10,7 @@ export type UnitType = 'flank' | 'pulse' | 'ram' | 'blast';
 
 export type Direction = 'up' | 'right' | 'down' | 'left';
 
-export type BlightKind = 'spore' | 'hive' | 'thorn' | 'rift';
+export type BlightKind = 'spore' | 'hive' | 'thorn' | 'rift' | 'husk';
 
 export type Faction = 'unit' | 'blight' | 'rock';
 

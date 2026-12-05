@@ -1593,6 +1593,47 @@ function drawBlightSilhouette(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(hp), 0, 1);
+  } else if (kind === 'husk') {
+    // A consumed friendly unit, risen as corrupted matter: dark maroon mass
+    // with smoldering rose fissures. Visibly distinct from purple Blight.
+    const writhe = 1 + 0.05 * Math.sin(timeSec * 4.6 + cx * 0.07);
+    ctx.scale(writhe, 1 / writhe);
+
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.3, s * 0.24);
+    ctx.quadraticCurveTo(-s * 0.38, -s * 0.08, -s * 0.12, -s * 0.18);
+    ctx.quadraticCurveTo(-s * 0.04, -s * 0.4, s * 0.18, -s * 0.26);
+    ctx.quadraticCurveTo(s * 0.4, -s * 0.2, s * 0.3, s * 0.06);
+    ctx.quadraticCurveTo(s * 0.42, s * 0.24, s * 0.16, s * 0.3);
+    ctx.quadraticCurveTo(0, s * 0.4, -s * 0.3, s * 0.24);
+    ctx.closePath();
+    ctx.fillStyle = hitFlash > 0 ? '#FECDD3' : '#3F0D2B';
+    ctx.fill();
+    ctx.strokeStyle = '#1B040F';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Smoldering fissures
+    ctx.strokeStyle = '#FB7185';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.16, s * 0.1);
+    ctx.quadraticCurveTo(0, s * 0.2, s * 0.18, s * 0.06);
+    ctx.stroke();
+
+    // Burning eyes
+    ctx.fillStyle = '#F43F5E';
+    ctx.beginPath();
+    ctx.arc(-s * 0.1, -s * 0.1, s * 0.06, 0, Math.PI * 2);
+    ctx.arc(s * 0.12, -s * 0.04, s * 0.045, 0, Math.PI * 2);
+    ctx.fill();
+
+    // HP badge
+    ctx.fillStyle = '#FDA4AF';
+    ctx.font = `800 ${Math.max(11, Math.round(cellSize * 0.26))}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(hp), 0, -s * 0.32);
   } else if (kind === 'rift') {
     const enraged = hp <= 1;
     const maxHp = cell.maxHp ?? 4;

@@ -2056,8 +2056,8 @@ export default function App() {
           <div className="hidden sm:inline-block text-xs text-slate-400 text-center">
             {t(
               lang,
-              'Pick a unit, then tap a highlighted cell to deploy · Break the Rift to clear the wave · Running dry triggers a Surge · S Swap · tap a same-type unit to Merge.',
-              '选中兵种后点击高亮格部署 · 击破裂隙即守住本波 · 能量见底触发涌潮 · S 换位 · 点击相邻同型单位合成精锐。'
+              'Pick a unit, then tap a highlighted cell to deploy · Corruption creeps out of the Rift and engulfs whatever is highlighted · Break the Rift to clear the wave · Running dry triggers a Surge (+2 energy) · S Swap · tap a same-type unit to Merge.',
+              '选中兵种后点击高亮格部署 · 腐化从裂隙向外蔓延，吞噬高亮格的东西 · 击破裂隙即守住本波 · 能量见底触发涌潮（+2 能量）· S 换位 · 点击相邻同型单位合成精锐。'
             )}
           </div>
         </section>
