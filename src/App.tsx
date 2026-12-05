@@ -39,7 +39,6 @@ import { ALL_UNIT_TYPES } from './game/catalog';
 import {
   advanceToNextStage,
   advanceWave,
-  applyDeployUnit,
   applyMergeUnits,
   applyReviveBlast,
   applySingleBomb,
@@ -53,6 +52,7 @@ import {
   computeEnemyIntents,
   countBlightCells,
   createNewRun,
+  deployAndTick,
   evaluatePlacePreview,
   generateShopOfferings,
   getUnitEnergyCost,
@@ -62,7 +62,6 @@ import {
   nextUid,
   rateStage,
   rotateDirection,
-  startAssault,
   transitionToShop,
 } from './game/engine';
 import { getStageAffix, getStageTheme } from './game/stageThemes';
@@ -538,13 +537,13 @@ export default function App() {
             (hasSolarEcho ? 1 : 0)
           : undefined;
 
-      const result = applyDeployUnit(prev, unitType, r, c, direction);
+      const result = deployAndTick(prev, unitType, r, c, direction);
       if (!result) {
         AudioManager.playInvalid();
         return;
       }
 
-      const { nextState, feedback } = result;
+      const { nextState, feedback, tick } = result;
       AudioManager.playPlace();
       setRun(nextState);
 
@@ -557,6 +556,20 @@ export default function App() {
       if (feedback && feedback.crossBombCoords.length > 0) {
         blastCenters.push({ r: 3, c: 3 });
       }
+
+      const enemyMoves = tick.events
+        .filter((e) => e.kind === 'advance')
+        .map((e) => e.to);
+      const turnEndSummary: TurnEndSummary = {
+        infectedCoords: enemyMoves,
+        blockedCoords: [],
+        gravityShifted: false,
+        overloadTriggered: nextState.gameOverReason === 'blight_overload',
+        blightCountAfter: countBlightCells(nextState.board),
+        coreDamage: tick.coreDamage,
+        movedCoords: enemyMoves,
+        convertedCoords: tick.events.filter((e) => e.killedUnit).map((e) => e.to),
+      };
 
       canvasRef.current?.playCombatSequence({
         id: nextUid('anim'),
@@ -573,7 +586,7 @@ export default function App() {
         killCoords: feedback?.purgedCoords ?? [],
         damageCoords: feedback?.damagedCoords ?? [],
         blastCenters,
-        turnEndSummary: null,
+        turnEndSummary,
         totalPoints: feedback?.totalPoints ?? 10,
         wallCrushCount: feedback?.wallCrushCount ?? 0,
         fullPurgeTriggered: feedback?.fullPurgeTriggered ?? false,
@@ -582,59 +595,37 @@ export default function App() {
       if (feedback) {
         emitClearFeedbackEffects(feedback, nextState.combo);
       }
+      triggerShake(tick.coreDamage > 0 ? 'hard' : 'normal');
 
       setSelectedTileUid(null);
       setHoverCoord(null);
+
+      if (nextState.phase === 'GAME_OVER') {
+        window.setTimeout(() => AudioManager.playGameOver(), 460);
+        return;
+      }
+
+      // The tick animation already fills this window, so following up here is
+      // continuous rather than a pause.
+      const settleDelay = unitType === 'ram' ? 1200 : 900;
+      if (tick.stageCleared) {
+        stageTransitionTimerRef.current = window.setTimeout(() => {
+          setRun((latest) => {
+            if (latest.phase !== 'PLAYING') return latest;
+            const { nextState: shopState, stageGoldBonus: bonus } = transitionToShop(latest, false);
+            setStageGoldBonus(bonus);
+            AudioManager.playStageClear();
+            return shopState;
+          });
+        }, settleDelay);
+      } else if (tick.waveCleared) {
+        stageTransitionTimerRef.current = window.setTimeout(() => {
+          setRun((latest) => (latest.phase === 'PLAYING' ? advanceWave(latest) : latest));
+        }, settleDelay);
+      }
     },
-    [emitClearFeedbackEffects]
+    [emitClearFeedbackEffects, triggerShake]
   );
-
-  const handleStartAssault = useCallback(() => {
-    const prev = runStateRef.current;
-    if (prev.phase !== 'PLAYING' || prev.wave.phase !== 'DEPLOY') return;
-    const preBoard = cloneBoard(prev.board);
-    const res = startAssault(prev);
-    const nextState = res.nextState;
-    AudioManager.playBossEffect();
-    triggerShake(res.coreDamage > 0 ? 'hard' : 'normal');
-    setRun(nextState);
-
-    const moves = res.events.filter((e) => e.kind === 'advance').map((e) => e.to);
-    canvasRef.current?.playSpreadSequence(preBoard, nextState.board, {
-      infectedCoords: moves,
-      blockedCoords: [],
-      gravityShifted: false,
-      overloadTriggered: nextState.gameOverReason === 'blight_overload',
-      blightCountAfter: countBlightCells(nextState.board),
-      coreDamage: res.coreDamage,
-      movedCoords: moves,
-      convertedCoords: res.events.filter((e) => e.killedUnit).map((e) => e.to),
-    });
-
-    setSelectedTileUid(null);
-    setHoverCoord(null);
-
-    if (nextState.phase === 'GAME_OVER') {
-      window.setTimeout(() => AudioManager.playGameOver(), 460);
-      return;
-    }
-
-    if (res.stageCleared) {
-      stageTransitionTimerRef.current = window.setTimeout(() => {
-        setRun((latest) => {
-          if (latest.phase !== 'PLAYING') return latest;
-          const { nextState: shopState, stageGoldBonus: bonus } = transitionToShop(latest, false);
-          setStageGoldBonus(bonus);
-          AudioManager.playStageClear();
-          return shopState;
-        });
-      }, 900);
-    } else if (res.waveCleared) {
-      stageTransitionTimerRef.current = window.setTimeout(() => {
-        setRun((latest) => (latest.phase === 'PLAYING' ? advanceWave(latest) : latest));
-      }, 900);
-    }
-  }, [triggerShake]);
 
   const isDragActive = dragSession !== null;
 
@@ -710,12 +701,6 @@ export default function App() {
       if (runStateRef.current.phase !== 'PLAYING') return;
       if ((e.key === 'r' || e.key === 'R') && selectedTileUid) {
         handleRotateTile(selectedTileUid);
-      } else if (
-        (e.key === ' ' || e.key === 'Enter') &&
-        runStateRef.current.wave.phase === 'DEPLOY'
-      ) {
-        e.preventDefault();
-        handleStartAssault();
       } else if (e.key === 's' || e.key === 'S') {
         if (runStateRef.current.swapsRemaining > 0) {
           setBombTargeting(false);
@@ -732,7 +717,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleRotateTile, handleStartAssault, selectedTileUid]);
+  }, [handleRotateTile, selectedTileUid]);
 
   const handleTilePointerDown = (
     e: React.PointerEvent<HTMLButtonElement>,
@@ -1583,7 +1568,7 @@ export default function App() {
                   <div className="text-[10px] uppercase tracking-wider text-slate-300">
                     {run.wave.phase === 'DEPLOY'
                       ? t(lang, 'Deploy', '布防')
-                      : t(lang, 'Assault', '交战')}
+                      : t(lang, 'Settling', '结算')}
                   </div>
                   <div className="text-base font-extrabold leading-tight">
                     {run.wave.index}
@@ -2028,7 +2013,6 @@ export default function App() {
             onTilePointerDown={handleTilePointerDown}
             onRotateTile={handleRotateTile}
             onToggleSwapMode={handleToggleSwapMode}
-            onStartAssault={handleStartAssault}
           />
 
           <div className="hidden sm:inline-block text-xs text-slate-400 text-center">

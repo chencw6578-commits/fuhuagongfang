@@ -172,7 +172,7 @@ export interface TurnEndSummary {
 // WAVE DEFENSE MODEL
 // ==========================================================================
 
-export type WavePhase = 'DEPLOY' | 'ASSAULT' | 'WAVE_CLEAR' | 'STAGE_CLEAR';
+export type WavePhase = 'DEPLOY' | 'WAVE_CLEAR' | 'STAGE_CLEAR';
 
 export interface DeployBudget {
   energy: number;

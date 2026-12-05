@@ -60,9 +60,9 @@ export const WAVE_PLANS: WavePlan[] = [
     themeZh: '孢子潮',
     energy: [6, 7, 8],
     waves: [
-      { spores: 4, hives: 0, thorns: 0, hiveHp: 2, rifts: CORNERS },
-      { spores: 6, hives: 0, thorns: 1, hiveHp: 2, rifts: CORNERS },
-      { spores: 7, hives: 1, thorns: 1, hiveHp: 2, rifts: CORNERS },
+      { spores: 2, hives: 0, thorns: 0, hiveHp: 2, rifts: CORNERS },
+      { spores: 3, hives: 0, thorns: 1, hiveHp: 2, rifts: CORNERS },
+      { spores: 4, hives: 1, thorns: 1, hiveHp: 2, rifts: CORNERS },
     ],
   },
   {
@@ -71,9 +71,9 @@ export const WAVE_PLANS: WavePlan[] = [
     themeZh: '荆棘阵',
     energy: [6, 7, 8],
     waves: [
-      { spores: 3, hives: 0, thorns: 2, hiveHp: 2, rifts: FLANKS },
-      { spores: 4, hives: 0, thorns: 3, hiveHp: 2, rifts: FLANKS },
-      { spores: 5, hives: 1, thorns: 4, hiveHp: 2, rifts: FLANKS },
+      { spores: 2, hives: 0, thorns: 1, hiveHp: 2, rifts: FLANKS },
+      { spores: 2, hives: 0, thorns: 2, hiveHp: 2, rifts: FLANKS },
+      { spores: 3, hives: 1, thorns: 2, hiveHp: 2, rifts: FLANKS },
     ],
   },
   {
@@ -82,12 +82,12 @@ export const WAVE_PLANS: WavePlan[] = [
     themeZh: '腐化女皇',
     energy: [6, 7, 8],
     waves: [
-      { spores: 4, hives: 1, thorns: 0, hiveHp: 2, rifts: CENTRAL },
-      { spores: 5, hives: 1, thorns: 2, hiveHp: 3, rifts: CENTRAL },
+      { spores: 2, hives: 1, thorns: 0, hiveHp: 2, rifts: CENTRAL },
+      { spores: 3, hives: 1, thorns: 1, hiveHp: 3, rifts: CENTRAL },
       {
-        spores: 6,
+        spores: 3,
         hives: 2,
-        thorns: 2,
+        thorns: 1,
         hiveHp: 3,
         bossId: 'blight_matriarch',
         rifts: CENTRAL,
@@ -100,9 +100,9 @@ export const WAVE_PLANS: WavePlan[] = [
     themeZh: '潮汐',
     energy: [6, 7, 8],
     waves: [
-      { spores: 5, hives: 0, thorns: 1, hiveHp: 2, rifts: TOP_CORNERS },
-      { spores: 6, hives: 1, thorns: 1, hiveHp: 2, rifts: TOP_BOTTOM },
-      { spores: 8, hives: 1, thorns: 2, hiveHp: 3, rifts: CORNERS },
+      { spores: 3, hives: 0, thorns: 1, hiveHp: 2, rifts: TOP_CORNERS },
+      { spores: 3, hives: 1, thorns: 1, hiveHp: 2, rifts: TOP_BOTTOM },
+      { spores: 4, hives: 1, thorns: 1, hiveHp: 3, rifts: CORNERS },
     ],
   },
   {
@@ -111,9 +111,9 @@ export const WAVE_PLANS: WavePlan[] = [
     themeZh: '铁壁',
     energy: [6, 7, 8],
     waves: [
-      { spores: 3, hives: 0, thorns: 3, hiveHp: 3, rifts: TOP_BOTTOM },
-      { spores: 4, hives: 1, thorns: 4, hiveHp: 3, rifts: TOP_BOTTOM },
-      { spores: 6, hives: 1, thorns: 4, hiveHp: 4, rifts: FLANKS },
+      { spores: 2, hives: 0, thorns: 2, hiveHp: 3, rifts: TOP_BOTTOM },
+      { spores: 2, hives: 1, thorns: 2, hiveHp: 3, rifts: TOP_BOTTOM },
+      { spores: 3, hives: 1, thorns: 2, hiveHp: 4, rifts: FLANKS },
     ],
   },
 ];

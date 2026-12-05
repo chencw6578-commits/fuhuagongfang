@@ -1573,7 +1573,7 @@ function applyBlightTick(
   };
 }
 
-// Garrison auto-actions: during the ASSAULT phase, garrisoned units fire on their
+// Garrison auto-actions: after every enemy tick, garrisoned units fire on their
 // own so a defensive board keeps producing output while the player's energy is spent.
 // Pulse Tower snipes the nearest Blight within its ray range (1 DMG);
 // Flank Sentinel bayonets one orthogonally-adjacent Blight (1 DMG);
@@ -1897,11 +1897,16 @@ export function applyDeployUnit(
   return { nextState: refreshIntents(next), feedback: evalRes.feedback };
 }
 
-export function resolveAssault(state: RunState): AssaultResult {
+// Continuous loop: one enemy action tick, replayed from the telegraph the
+// player saw before deploying. No manual "start assault" button.
+export function resolveEnemyTick(
+  state: RunState,
+  intentsOverride?: EnemyIntent[]
+): AssaultResult {
   const board = cloneBoard(state.board);
   const core = { ...state.core };
   const events: AssaultEvent[] = [];
-  const intents = computeEnemyIntents(state, board, core);
+  const intents = intentsOverride ?? state.wave.intents;
   let coreDamage = 0;
 
   for (const intent of intents) {
@@ -1953,7 +1958,10 @@ export function resolveAssault(state: RunState): AssaultResult {
   const blightCountAfter = countBlightCells(board);
   const coreBreached = core.hp <= 0;
   const overloaded = blightCountAfter >= BLIGHT_OVERLOAD_LIMIT;
-  const waveCleared = !coreBreached && !overloaded;
+  // Continuous loop: the wave resolves itself once no affordable unit remains
+  // (the cheapest deployment costs 2 energy). No manual assault step.
+  const outOfEnergy = state.wave.budget.energy < 2;
+  const waveCleared = !coreBreached && !overloaded && outOfEnergy;
   const stageCleared = waveCleared && state.wave.index >= state.wave.total;
 
   let phase: RunState['phase'] = state.phase;
@@ -1968,27 +1976,30 @@ export function resolveAssault(state: RunState): AssaultResult {
 
   const nextWave: WaveState = {
     ...state.wave,
-    phase: coreBreached || overloaded ? 'ASSAULT' : stageCleared ? 'STAGE_CLEAR' : 'WAVE_CLEAR',
-    intents,
+    phase: stageCleared ? 'STAGE_CLEAR' : waveCleared ? 'WAVE_CLEAR' : 'DEPLOY',
+    intents: [],
     coreDamage,
     kills: state.wave.kills + garrison.kills,
   };
 
+  const nextState: RunState = {
+    ...state,
+    board,
+    core,
+    phase,
+    gameOverReason,
+    wave: nextWave,
+    stageScore: state.stageScore + garrisonScore,
+    totalScore: state.totalScore + garrisonScore,
+    coins: state.coins + (waveCleared ? state.wave.budget.energy * 2 : 0),
+    combo: garrison.kills > 0 ? state.combo + 1 : state.combo,
+  };
+
   return {
-    nextState: {
-      ...state,
-      board,
-      core,
-      phase,
-      gameOverReason,
-      wave: nextWave,
-      stageScore: state.stageScore + garrisonScore,
-      totalScore: state.totalScore + garrisonScore,
-      coins:
-        state.coins +
-        (waveCleared && state.wave.budget.energy < 2 ? state.wave.budget.energy * 2 : 0),
-      combo: garrison.kills > 0 ? state.combo + 1 : state.combo,
-    },
+    nextState:
+      nextState.phase === 'PLAYING' && nextState.wave.phase === 'DEPLOY'
+        ? refreshIntents(nextState)
+        : nextState,
     events,
     coreDamage,
     waveCleared,
@@ -1996,17 +2007,28 @@ export function resolveAssault(state: RunState): AssaultResult {
   };
 }
 
-export function startAssault(state: RunState): AssaultResult {
-  if (state.wave.phase !== 'DEPLOY') {
-    return {
-      nextState: state,
-      events: [],
-      coreDamage: 0,
-      waveCleared: false,
-      stageCleared: false,
-    };
-  }
-  return resolveAssault({ ...state, wave: { ...state.wave, phase: 'ASSAULT' } });
+export interface DeployTickResult {
+  nextState: RunState;
+  feedback: ClearFeedback | null;
+  tick: AssaultResult;
+}
+
+// One deployment = one enemy action. The telegraph shown before placing is
+// replayed against the post-placement board, so blocking a lane works exactly
+// as previewed. After the tick the next telegraph is refreshed automatically.
+export function deployAndTick(
+  state: RunState,
+  unitType: UnitType,
+  r: number,
+  c: number,
+  direction?: Direction
+): DeployTickResult | null {
+  if (state.phase !== 'PLAYING' || state.wave.phase !== 'DEPLOY') return null;
+  const telegraphed = state.wave.intents;
+  const deployed = applyDeployUnit(state, unitType, r, c, direction);
+  if (!deployed) return null;
+  const tick = resolveEnemyTick(deployed.nextState, telegraphed);
+  return { nextState: tick.nextState, feedback: deployed.feedback, tick };
 }
 
 export function advanceWave(state: RunState): RunState {

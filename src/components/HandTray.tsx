@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Repeat, RotateCw, Zap } from 'lucide-react';
+import { Repeat, RotateCw, Swords, Zap } from 'lucide-react';
 import { getUnitEnergyCost } from '../game/engine';
 import { ENCHANT_COPY, t, UNIT_COPY } from '../game/i18n';
 import { Board, HandTile, Language, TileEnchantment, UnitType, WavePhase } from '../game/types';
@@ -22,7 +22,6 @@ interface HandTrayProps {
   onTilePointerDown: (e: React.PointerEvent<HTMLButtonElement>, tile: HandTile) => void;
   onRotateTile: (tileUid: string) => void;
   onToggleSwapMode: () => void;
-  onStartAssault: () => void;
 }
 
 function getEnchantChipStyle(enchant: TileEnchantment): string {
@@ -58,10 +57,8 @@ export const HandTray: React.FC<HandTrayProps> = ({
   onTilePointerDown,
   onRotateTile,
   onToggleSwapMode,
-  onStartAssault,
 }) => {
   const isDeploy = phase === 'DEPLOY';
-  const energyExhausted = isDeploy && energy < 2;
   const selectedTile = selectedUid ? hand.find((p) => p.uid === selectedUid) ?? null : null;
 
   return (
@@ -102,25 +99,29 @@ export const HandTray: React.FC<HandTrayProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          disabled={!isDeploy}
-          onClick={onStartAssault}
-          className={`min-h-[44px] px-2.5 py-1.5 rounded-lg border flex items-center justify-center gap-2 font-extrabold transition-all select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-            !isDeploy
-              ? 'border-slate-700 bg-slate-900 text-slate-500 cursor-not-allowed'
-              : energyExhausted
-              ? 'border-amber-300 bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shadow-[0_0_22px_rgba(245,158,11,0.6)] ring-2 ring-amber-300/70 animate-pulse'
-              : 'border-amber-400 bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shadow-[0_0_16px_rgba(245,158,11,0.35)]'
+        <div
+          className={`min-h-[44px] px-2.5 py-1.5 rounded-lg border flex items-center gap-2 select-none ${
+            isDeploy
+              ? 'border-rose-500/50 bg-rose-950/35 text-rose-100'
+              : 'border-slate-700 bg-slate-900/70 text-slate-400'
           }`}
         >
-          <Play className="w-4 h-4 fill-current" />
-          <span className={energyExhausted ? 'text-xs' : 'text-sm'}>
-            {energyExhausted
-              ? t(language, 'Energy Spent · Assault', '能量已用尽 · 开战')
-              : t(language, 'Start Assault', '开战')}
-          </span>
-        </button>
+          <Swords className={`w-4 h-4 shrink-0 ${isDeploy ? 'text-rose-300' : 'text-slate-500'}`} />
+          <div className="min-w-0 text-left">
+            <div className="text-[11px] font-bold leading-tight truncate">
+              {isDeploy ? t(language, 'Live Threat', '实时威胁') : t(language, 'Settling…', '结算中…')}
+            </div>
+            <div
+              className={`text-[10px] leading-tight truncate ${
+                isDeploy ? 'text-rose-200/80' : 'text-slate-500'
+              }`}
+            >
+              {isDeploy
+                ? t(language, 'Foes act after each deploy', '每次部署后腐化立即行动')
+                : t(language, 'Next wave incoming', '下一波即将到来')}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Energy + unit deployment console */}
@@ -142,22 +143,6 @@ export const HandTray: React.FC<HandTrayProps> = ({
             style={{ width: `${maxEnergy > 0 ? Math.min(100, (energy / maxEnergy) * 100) : 0}%` }}
           />
         </div>
-
-        {energyExhausted && (
-          <div className="mb-2 px-2 py-1.5 rounded-md bg-amber-500/15 border border-amber-400/50 text-[10.5px] leading-snug text-amber-200 font-semibold">
-            {energy > 0
-              ? t(
-                  language,
-                  `Energy spent — assault now to convert ${energy} energy into ${energy * 2} gold.`,
-                  `能量已用尽 — 现在开战，剩余 ${energy} 点能量折算为 ${energy * 2} 金币。`
-                )
-              : t(
-                  language,
-                  'Out of energy — tap Assault to resolve this wave.',
-                  '能量已用尽 — 点「开战」结算本波。'
-                )}
-          </div>
-        )}
 
         <div className="grid grid-cols-4 gap-1.5">
           {hand.map((tile) => {
@@ -252,8 +237,8 @@ export const HandTray: React.FC<HandTrayProps> = ({
                 )
               : t(
                   language,
-                  'Tap a highlighted cell to deploy · Space to start assault',
-                  '点击高亮空位部署 · 空格键开战'
+                  'Tap a highlighted cell to deploy — foes act right after each deploy',
+                  '点击高亮空位部署 · 每次部署后腐化立即行动'
                 )}
           </div>
         )}
