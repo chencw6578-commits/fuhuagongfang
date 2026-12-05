@@ -2056,8 +2056,8 @@ export default function App() {
           <div className="hidden sm:inline-block text-xs text-slate-400 text-center">
             {t(
               lang,
-              'Pick a unit, then tap a highlighted cell to deploy · The Blight Matriarch creeps corruption outward and engulfs whatever is highlighted · Kill the Mother to clear the stage · Running dry triggers a Surge (+2 energy) · S Swap · tap a same-type unit to Merge.',
-              '选中兵种后点击高亮格部署 · 腐化母体不断向外蔓延，吞噬高亮格的东西 · 击败母体才算通关 · 能量见底触发涌潮（+2 能量）· S 换位 · 点击相邻同型单位合成精锐。'
+              'Pick a unit, then tap a highlighted cell to deploy · The Matriarch crawls through her corruption toward your Core, spitting Blight — blast her path to interrupt · Kill her to clear the stage · Running dry triggers a Surge (+2 energy) · S Swap · tap a same-type unit to Merge.',
+              '选中兵种后点击高亮格部署 · 母体在腐化区内向核心爬行并喷吐腐化——炸掉她的路可以打断 · 击败母体才算通关 · 能量见底触发涌潮（+2 能量）· S 换位 · 点击相邻同型单位合成精锐。'
             )}
           </div>
         </section>

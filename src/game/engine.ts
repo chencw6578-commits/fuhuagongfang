@@ -1785,17 +1785,81 @@ export function computeEnemyIntents(
     }
   }
 
-  // 2) Then it creeps outward, engulfing the empty cells closest to the Core.
-  //    An enRaged mother (at or below half HP) pushes the front harder.
+  // 2) The mother spits fresh corruption around herself as she crawls; the
+  //    rest of the front engulfs the nearest empty cells to the Core.
+  //    An enraged mother (at or below half HP) pushes the front harder.
   const riftInfo = getRiftInfo(board);
+  const usedTargets = new Set(intents.map((i) => `${i.target.r},${i.target.c}`));
   let spreadBudget =
     2 + (state.wave.index >= 2 ? 1 : 0) + (state.stage >= 3 ? 1 : 0);
-  if (riftInfo && riftInfo.hp <= Math.ceil(riftInfo.maxHp / 2)) spreadBudget += 1;
+  const enraged = riftInfo && riftInfo.hp <= Math.ceil(riftInfo.maxHp / 2);
+  if (enraged) spreadBudget += 1;
+  if (riftInfo) {
+    const mother = { r: riftInfo.r, c: riftInfo.c };
+    const spit = ordered
+      .filter(
+        (pt) =>
+          !isCoreCell(pt.r, pt.c, core) &&
+          board[pt.r][pt.c] === null &&
+          Math.abs(pt.r - mother.r) + Math.abs(pt.c - mother.c) === 1 &&
+          !usedTargets.has(`${pt.r},${pt.c}`)
+      )
+      .slice(0, enraged ? 2 : 1);
+    for (const pt of spit) {
+      usedTargets.add(`${pt.r},${pt.c}`);
+      intents.push({
+        id: nextUid('intent'),
+        origin: mother,
+        target: { r: pt.r, c: pt.c },
+        kind: 'spawn',
+      });
+    }
+  }
+
+  // 3) The mother crawls one step through her own corruption, always toward
+  //    the Core. She eats an adjacent Blight cell to move and leaves fresh
+  //    spores in her wake, so her zone never shrinks. If the player blasts
+  //    her path before the tick resolves, the crawl fizzles.
+  if (riftInfo) {
+    const mother = { r: riftInfo.r, c: riftInfo.c };
+    const motherDist = distToCore(mother);
+    let crawl: { r: number; c: number } | null = null;
+    for (const d of ORTHO_DIRS) {
+      const nr = mother.r + d.dr;
+      const nc = mother.c + d.dc;
+      if (!inBounds(nr, nc)) continue;
+      const occupant = board[nr][nc];
+      if (!occupant || occupant.faction !== 'blight' || occupant.blightKind === 'rift') {
+        continue;
+      }
+      const pt = { r: nr, c: nc };
+      if (distToCore(pt) < motherDist) {
+        if (
+          !crawl ||
+          distToCore(pt) < distToCore(crawl) ||
+          (distToCore(pt) === distToCore(crawl) && pt.r < crawl.r)
+        ) {
+          crawl = pt;
+        }
+      }
+    }
+    if (crawl) {
+      intents.push({
+        id: nextUid('intent'),
+        origin: mother,
+        target: crawl,
+        kind: 'advance',
+      });
+    }
+  }
+
   for (const pt of ordered) {
     if (spreadBudget <= 0) break;
     if (isCoreCell(pt.r, pt.c, core)) continue;
     if (board[pt.r][pt.c] !== null) continue; // unit strikes already queued
+    if (usedTargets.has(`${pt.r},${pt.c}`)) continue;
     spreadBudget -= 1;
+    usedTargets.add(`${pt.r},${pt.c}`);
     intents.push({
       id: nextUid('intent'),
       origin: pt.sources[0],
@@ -2054,6 +2118,21 @@ export function resolveEnemyTick(
             board[intent.target.r][intent.target.c] = { ...target, shieldHp: nextShield };
           }
           events.push(event);
+        }
+      } else if (intent.kind === 'advance') {
+        // Mother crawl: she eats an adjacent Blight cell to move into it and
+        // leaves fresh spores in her wake. Fizzles if her path was purged.
+        const dest = board[intent.target.r][intent.target.c];
+        const isMother = source.blightKind === 'rift';
+        const pathClear =
+          isMother &&
+          dest !== null &&
+          dest.faction === 'blight' &&
+          dest.blightKind !== 'rift';
+        if (pathClear) {
+          board[intent.target.r][intent.target.c] = source;
+          board[intent.origin.r][intent.origin.c] = makeBlightCell('spore', 1);
+          events.push({ kind: 'advance', from: intent.origin, to: intent.target });
         }
       } else {
         // Infection creep: engulf the telegraphed cell. Whatever is there when
