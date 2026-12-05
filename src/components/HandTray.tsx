@@ -61,6 +61,7 @@ export const HandTray: React.FC<HandTrayProps> = ({
   onStartAssault,
 }) => {
   const isDeploy = phase === 'DEPLOY';
+  const energyExhausted = isDeploy && energy < 2;
   const selectedTile = selectedUid ? hand.find((p) => p.uid === selectedUid) ?? null : null;
 
   return (
@@ -106,13 +107,19 @@ export const HandTray: React.FC<HandTrayProps> = ({
           disabled={!isDeploy}
           onClick={onStartAssault}
           className={`min-h-[44px] px-2.5 py-1.5 rounded-lg border flex items-center justify-center gap-2 font-extrabold transition-all select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-            isDeploy
-              ? 'border-amber-400 bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shadow-[0_0_16px_rgba(245,158,11,0.35)]'
-              : 'border-slate-700 bg-slate-900 text-slate-500 cursor-not-allowed'
+            !isDeploy
+              ? 'border-slate-700 bg-slate-900 text-slate-500 cursor-not-allowed'
+              : energyExhausted
+              ? 'border-amber-300 bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shadow-[0_0_22px_rgba(245,158,11,0.6)] ring-2 ring-amber-300/70 animate-pulse'
+              : 'border-amber-400 bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shadow-[0_0_16px_rgba(245,158,11,0.35)]'
           }`}
         >
           <Play className="w-4 h-4 fill-current" />
-          <span className="text-sm">{t(language, 'Start Assault', '开战')}</span>
+          <span className={energyExhausted ? 'text-xs' : 'text-sm'}>
+            {energyExhausted
+              ? t(language, 'Energy Spent · Assault', '能量已用尽 · 开战')
+              : t(language, 'Start Assault', '开战')}
+          </span>
         </button>
       </div>
 
@@ -135,6 +142,22 @@ export const HandTray: React.FC<HandTrayProps> = ({
             style={{ width: `${maxEnergy > 0 ? Math.min(100, (energy / maxEnergy) * 100) : 0}%` }}
           />
         </div>
+
+        {energyExhausted && (
+          <div className="mb-2 px-2 py-1.5 rounded-md bg-amber-500/15 border border-amber-400/50 text-[10.5px] leading-snug text-amber-200 font-semibold">
+            {energy > 0
+              ? t(
+                  language,
+                  `Energy spent — assault now to convert ${energy} energy into ${energy * 2} gold.`,
+                  `能量已用尽 — 现在开战，剩余 ${energy} 点能量折算为 ${energy * 2} 金币。`
+                )
+              : t(
+                  language,
+                  'Out of energy — tap Assault to resolve this wave.',
+                  '能量已用尽 — 点「开战」结算本波。'
+                )}
+          </div>
+        )}
 
         <div className="grid grid-cols-4 gap-1.5">
           {hand.map((tile) => {

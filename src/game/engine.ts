@@ -1984,6 +1984,9 @@ export function resolveAssault(state: RunState): AssaultResult {
       wave: nextWave,
       stageScore: state.stageScore + garrisonScore,
       totalScore: state.totalScore + garrisonScore,
+      coins:
+        state.coins +
+        (waveCleared && state.wave.budget.energy < 2 ? state.wave.budget.energy * 2 : 0),
       combo: garrison.kills > 0 ? state.combo + 1 : state.combo,
     },
     events,
