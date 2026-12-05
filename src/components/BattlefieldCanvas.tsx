@@ -1593,6 +1593,62 @@ function drawBlightSilhouette(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(hp), 0, 1);
+  } else if (kind === 'rift') {
+    const enraged = hp <= 1;
+    const maxHp = cell.maxHp ?? 4;
+    const pulse = 1 + 0.06 * Math.sin(timeSec * 5.2);
+
+    ctx.save();
+    ctx.scale(pulse, 1);
+
+    // Jagged portal ring
+    ctx.beginPath();
+    const points = 8;
+    for (let i = 0; i < points * 2; i += 1) {
+      const a = (i * Math.PI) / points - Math.PI / 2 + timeSec * 0.35;
+      const rad = i % 2 === 0 ? s * 0.4 : s * 0.26;
+      const px = Math.cos(a) * rad;
+      const py = Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = hitFlash > 0 ? '#FDF2F8' : enraged ? '#7F1D1D' : '#3B0764';
+    ctx.fill();
+    ctx.strokeStyle = enraged ? '#FB7185' : '#E879F9';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Inner void
+    ctx.beginPath();
+    ctx.ellipse(0, 0, s * 0.17, s * 0.26, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#09010F';
+    ctx.fill();
+    ctx.strokeStyle = enraged ? '#FDA4AF' : '#F0ABFC';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Central energy beam
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.22);
+    ctx.lineTo(-s * 0.05, 0);
+    ctx.lineTo(0, s * 0.22);
+    ctx.lineTo(s * 0.05, 0);
+    ctx.closePath();
+    ctx.fillStyle = enraged ? '#F87171' : '#F5D0FE';
+    ctx.fill();
+
+    // Integrity pips
+    const pipW = s * 0.09;
+    const gap = s * 0.03;
+    const totalW = maxHp * pipW + (maxHp - 1) * gap;
+    for (let i = 0; i < maxHp; i += 1) {
+      const px = -totalW / 2 + i * (pipW + gap);
+      ctx.fillStyle = i < hp ? (enraged ? '#FB7185' : '#E879F9') : '#3F1D5C';
+      ctx.fillRect(px, s * 0.3, pipW, s * 0.055);
+    }
+
+    ctx.restore();
   } else {
     // Brood Hive Nest: towering spiky crown + pulsing nucleus + orbiting spore motes
     const pulse = 1 + 0.06 * Math.sin(timeSec * 4);

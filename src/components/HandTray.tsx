@@ -1,5 +1,5 @@
 import React from 'react';
-import { Repeat, RotateCw, Swords, Zap } from 'lucide-react';
+import { Gem, Repeat, RotateCw, Zap } from 'lucide-react';
 import { getUnitEnergyCost } from '../game/engine';
 import { ENCHANT_COPY, t, UNIT_COPY } from '../game/i18n';
 import { Board, HandTile, Language, TileEnchantment, UnitType, WavePhase } from '../game/types';
@@ -10,6 +10,9 @@ interface HandTrayProps {
   energy: number;
   maxEnergy: number;
   phase: WavePhase;
+  riftHp: number | null;
+  riftMaxHp: number;
+  surgeCount: number;
   board: Board;
   core: { r: number; c: number };
   draggingUid: string | null;
@@ -45,6 +48,9 @@ export const HandTray: React.FC<HandTrayProps> = ({
   energy,
   maxEnergy,
   phase,
+  riftHp,
+  riftMaxHp,
+  surgeCount,
   board: _board,
   core: _core,
   draggingUid,
@@ -100,26 +106,53 @@ export const HandTray: React.FC<HandTrayProps> = ({
         </button>
 
         <div
-          className={`min-h-[44px] px-2.5 py-1.5 rounded-lg border flex items-center gap-2 select-none ${
-            isDeploy
-              ? 'border-rose-500/50 bg-rose-950/35 text-rose-100'
+          className={`min-h-[44px] px-2.5 py-1.5 rounded-lg border flex flex-col justify-center gap-1 select-none ${
+            riftHp !== null && riftHp <= 1
+              ? 'border-rose-400/80 bg-rose-950/50 text-rose-100'
+              : isDeploy
+              ? 'border-fuchsia-500/50 bg-fuchsia-950/35 text-fuchsia-100'
               : 'border-slate-700 bg-slate-900/70 text-slate-400'
           }`}
         >
-          <Swords className={`w-4 h-4 shrink-0 ${isDeploy ? 'text-rose-300' : 'text-slate-500'}`} />
-          <div className="min-w-0 text-left">
-            <div className="text-[11px] font-bold leading-tight truncate">
-              {isDeploy ? t(language, 'Live Threat', '实时威胁') : t(language, 'Settling…', '结算中…')}
-            </div>
-            <div
-              className={`text-[10px] leading-tight truncate ${
-                isDeploy ? 'text-rose-200/80' : 'text-slate-500'
-              }`}
-            >
-              {isDeploy
-                ? t(language, 'Foes act after each deploy', '每次部署后腐化立即行动')
-                : t(language, 'Next wave incoming', '下一波即将到来')}
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold leading-none">
+              <Gem className="w-3.5 h-3.5 shrink-0" />
+              {t(language, 'Rift Integrity', '裂隙完整度')}
+            </span>
+            <span className="font-mono-num text-[11px] font-extrabold leading-none">
+              {riftHp === null ? '—' : `${riftHp}/${riftMaxHp}`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            {Array.from({ length: riftMaxHp }).map((_, i) => (
+              <span
+                key={i}
+                className={`h-1.5 flex-1 rounded-sm ${
+                  riftHp !== null && i < riftHp
+                    ? riftHp <= 1
+                      ? 'bg-rose-400'
+                      : 'bg-fuchsia-400'
+                    : 'bg-slate-800'
+                }`}
+              />
+            ))}
+          </div>
+          <div
+            className={`text-[10px] leading-tight truncate ${
+              riftHp !== null && riftHp <= 1
+                ? 'text-rose-200 font-bold'
+                : isDeploy
+                ? 'text-fuchsia-200/80'
+                : 'text-slate-500'
+            }`}
+          >
+            {riftHp === null
+              ? t(language, 'Rift shattered — wave settling', '裂隙已破 · 本波结算中')
+              : riftHp <= 1
+              ? t(language, 'RIFT ENRAGED · surges reinforced', '裂隙狂暴 · 涌潮增援加强')
+              : surgeCount > 0
+              ? t(language, `Surge ×${surgeCount} · +2 energy refill`, `涌潮 ×${surgeCount} · 自动 +2 能量`)
+              : t(language, 'Break it to clear this wave', '击破它即可守住本波')}
           </div>
         </div>
       </div>

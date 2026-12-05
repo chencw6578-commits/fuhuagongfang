@@ -10,7 +10,7 @@ export type UnitType = 'flank' | 'pulse' | 'ram' | 'blast';
 
 export type Direction = 'up' | 'right' | 'down' | 'left';
 
-export type BlightKind = 'spore' | 'hive' | 'thorn';
+export type BlightKind = 'spore' | 'hive' | 'thorn' | 'rift';
 
 export type Faction = 'unit' | 'blight' | 'rock';
 
@@ -197,6 +197,8 @@ export interface WaveState {
   intents: EnemyIntent[];
   kills: number;
   coreDamage: number;
+  // How many times the wave has surged after the player ran dry.
+  surgeCount: number;
 }
 
 // One frame of the assault resolution, for sequential UI playback.
@@ -214,6 +216,7 @@ export interface AssaultResult {
   coreDamage: number;
   waveCleared: boolean;
   stageCleared: boolean;
+  surged: boolean;
 }
 
 export interface CoreState {

@@ -241,7 +241,8 @@ function pickWeightedEnchantment(): TileEnchantment {
 }
 
 function makeBlightCell(kind: BlightKind, hpOverride?: number): Cell {
-  const hp = hpOverride ?? (kind === 'hive' ? 2 : kind === 'thorn' ? 2 : 1);
+  const hp =
+    hpOverride ?? (kind === 'rift' ? 4 : kind === 'hive' ? 2 : kind === 'thorn' ? 2 : 1);
   return {
     id: nextUid(kind),
     faction: 'blight',
@@ -294,10 +295,48 @@ export function countBlightCells(board: Board): number {
   let count = 0;
   for (let r = 0; r < GRID_SIZE; r += 1) {
     for (let c = 0; c < GRID_SIZE; c += 1) {
-      if (board[r][c]?.faction === 'blight') count += 1;
+      const cell = board[r][c];
+      // Rifts are objectives, not part of the corruption flood.
+      if (cell?.faction === 'blight' && cell.blightKind !== 'rift') count += 1;
     }
   }
   return count;
+}
+
+export interface RiftInfo {
+  r: number;
+  c: number;
+  hp: number;
+  maxHp: number;
+}
+
+// The wave's objective. Exactly one rift is on the board per wave.
+export function getRiftInfo(board: Board): RiftInfo | null {
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      const cell = board[r][c];
+      if (cell?.faction === 'blight' && cell.blightKind === 'rift') {
+        return { r, c, hp: cell.hp ?? 4, maxHp: cell.maxHp ?? 4 };
+      }
+    }
+  }
+  return null;
+}
+
+// Safety net for non-deployment damage (bombs, revives): if the rift is gone,
+// close the wave immediately instead of waiting for another deployment.
+function settleWaveIfRiftGone(state: RunState): RunState {
+  if (state.phase !== 'PLAYING' || state.wave.phase !== 'DEPLOY') return state;
+  if (getRiftInfo(state.board)) return state;
+  const stageCleared = state.wave.index >= state.wave.total;
+  return {
+    ...state,
+    wave: {
+      ...state.wave,
+      phase: stageCleared ? 'STAGE_CLEAR' : 'WAVE_CLEAR',
+      intents: [],
+    },
+  };
 }
 
 export function countFriendlyUnits(board: Board): number {
@@ -514,6 +553,7 @@ export function canSwapCells(
   if (Math.abs(a.r - b.r) + Math.abs(a.c - b.c) !== 1) return false;
   const cellA = board[a.r][a.c];
   const cellB = board[b.r][b.c];
+  if (cellA?.blightKind === 'rift' || cellB?.blightKind === 'rift') return false;
   if (cellA?.faction === 'rock' || cellB?.faction === 'rock') return false;
   return cellA !== null || cellB !== null;
 }
@@ -706,12 +746,18 @@ export function simulateCombatPlacement(
         const nc = c + delta.dc * step;
         if (!inBounds(nr, nc) || simBoard[nr][nc] === null) break;
         chain.push({ r: nr, c: nc });
+        // A rift is rooted: it stops the push chain instead of sliding.
+        if (simBoard[nr][nc]?.blightKind === 'rift') break;
         step += 1;
       }
 
       const endR = r + delta.dr * step;
       const endC = c + delta.dc * step;
+      const hasRootedRift = chain.some(
+        (pt) => simBoard[pt.r][pt.c]?.blightKind === 'rift'
+      );
       const canSlide =
+        !hasRootedRift &&
         inBounds(endR, endC) &&
         simBoard[endR][endC] === null &&
         !isCoreCell(endR, endC, state.core);
@@ -1708,6 +1754,9 @@ export function computeEnemyIntents(
       }
       if (acted) continue;
 
+      // Rifts are immovable objectives: they only batter adjacent targets.
+      if (cell.blightKind === 'rift') continue;
+
       // 3) Crawl one step toward the Core along the shortest open lane
       let best: Coord | null = null;
       let bestDist = Math.abs(r - core.r) + Math.abs(c - core.c);
@@ -1747,7 +1796,8 @@ function refreshIntents(state: RunState): RunState {
 function spawnWaveEnemies(
   board: Board,
   spec: WaveEnemySpec,
-  core: { r: number; c: number }
+  core: { r: number; c: number },
+  extraRifts: Coord[] = []
 ): void {
   // Prefer spawn cells hugging the wave's rifts, then fall back to any empty cell.
   const preferred: Coord[] = [];
@@ -1760,7 +1810,7 @@ function spawnWaveEnemies(
     seen.add(k);
     preferred.push({ r, c });
   };
-  for (const rift of spec.rifts) {
+  for (const rift of [...extraRifts, ...spec.rifts]) {
     push(rift.r, rift.c);
     for (const d of ORTHO_DIRS) push(rift.r + d.dr, rift.c + d.dc);
   }
@@ -1790,12 +1840,46 @@ function spawnWaveEnemies(
   for (let i = 0; i < spec.spores; i += 1) place('spore', 1);
 }
 
+// The rift is the wave's visible win condition. It is placed randomly among
+// valid anchor cells, so each run offers a different tactical layout.
+function spawnWaveRift(
+  board: Board,
+  spec: WaveEnemySpec,
+  core: { r: number; c: number }
+): Coord | null {
+  const candidates: Coord[] = [];
+  const seen = new Set<string>();
+  const consider = (r: number, c: number) => {
+    if (!inBounds(r, c) || isCoreCell(r, c, core)) return;
+    if (board[r][c] !== null) return;
+    if (Math.abs(r - core.r) + Math.abs(c - core.c) < 3) return;
+    const k = `${r},${c}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    candidates.push({ r, c });
+  };
+
+  for (const rift of spec.rifts) {
+    consider(rift.r, rift.c);
+    for (const d of ORTHO_DIRS) consider(rift.r + d.dr, rift.c + d.dc);
+  }
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) consider(r, c);
+  }
+
+  const pt = shuffle(candidates)[0];
+  if (!pt) return null;
+  board[pt.r][pt.c] = makeBlightCell('rift', 4);
+  return pt;
+}
+
 export function startWave(state: RunState, waveIndex = 1): RunState {
   const plan = getWavePlan(state.stage);
   const spec = plan.waves[Math.min(waveIndex - 1, plan.waves.length - 1)];
   const total = getTotalWaves(state.stage);
   const board = cloneBoard(state.board);
-  spawnWaveEnemies(board, spec, state.core);
+  const riftCoord = spawnWaveRift(board, spec, state.core);
+  spawnWaveEnemies(board, spec, state.core, riftCoord ? [riftCoord] : []);
 
   const base = getWaveEnergy(state.stage, waveIndex - 1);
   const carryover = waveIndex > 1 ? Math.min(3, Math.max(0, state.wave.budget.energy)) : 0;
@@ -1815,6 +1899,7 @@ export function startWave(state: RunState, waveIndex = 1): RunState {
     intents: [],
     kills: 0,
     coreDamage: 0,
+    surgeCount: 0,
   };
 
   const next: RunState = {
@@ -1897,8 +1982,47 @@ export function applyDeployUnit(
   return { nextState: refreshIntents(next), feedback: evalRes.feedback };
 }
 
+function spawnSurgeReinforcements(
+  board: Board,
+  rift: RiftInfo,
+  core: { r: number; c: number },
+  count: number,
+  surgeCount: number
+): Coord[] {
+  const candidates: Coord[] = [];
+  const seen = new Set<string>();
+  const consider = (r: number, c: number) => {
+    if (!inBounds(r, c) || isCoreCell(r, c, core)) return;
+    if (board[r][c] !== null) return;
+    const k = `${r},${c}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    candidates.push({ r, c });
+  };
+  for (const d of ORTHO_DIRS) consider(rift.r + d.dr, rift.c + d.dc);
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) consider(r, c);
+  }
+
+  // Prefer cells close to the rift so the surge visibly pours out of it.
+  const pool = shuffle(candidates).sort((a, b) => {
+    const da = Math.abs(a.r - rift.r) + Math.abs(a.c - rift.c);
+    const db = Math.abs(b.r - rift.r) + Math.abs(b.c - rift.c);
+    return da - db;
+  });
+
+  const out: Coord[] = [];
+  for (let i = 0; i < count && i < pool.length; i += 1) {
+    const pt = pool[i];
+    const kind: BlightKind = surgeCount >= 4 && i === 0 ? 'thorn' : 'spore';
+    board[pt.r][pt.c] = makeBlightCell(kind, kind === 'thorn' ? 2 : 1);
+    out.push(pt);
+  }
+  return out;
+}
+
 // Continuous loop: one enemy action tick, replayed from the telegraph the
-// player saw before deploying. No manual "start assault" button.
+// player saw before deploying. The wave ends when the Rift is destroyed.
 export function resolveEnemyTick(
   state: RunState,
   intentsOverride?: EnemyIntent[]
@@ -1908,61 +2032,98 @@ export function resolveEnemyTick(
   const events: AssaultEvent[] = [];
   const intents = intentsOverride ?? state.wave.intents;
   let coreDamage = 0;
+  let garrisonKills = 0;
+  let garrisonHits = 0;
+  let garrisonScore = 0;
 
-  for (const intent of intents) {
-    if (intent.kind === 'strike_core') {
-      const dmg = intent.dmg ?? 1;
-      core.hp = Math.max(0, core.hp - dmg);
-      coreDamage += dmg;
-      events.push({ kind: 'strike_core', from: intent.origin, to: intent.target, dmg });
-    } else if (intent.kind === 'strike_unit') {
-      const target = board[intent.target.r][intent.target.c];
-      if (target?.faction === 'unit') {
+  const riftAtStart = getRiftInfo(board);
+
+  // If the deployment already shattered the rift, the wave is over: no final
+  // enemy swing. This makes the killing blow feel immediate and rewarding.
+  if (riftAtStart) {
+    for (const intent of intents) {
+      const source = board[intent.origin.r]?.[intent.origin.c];
+      if (!source || source.faction !== 'blight') continue;
+
+      if (intent.kind === 'strike_core') {
         const dmg = intent.dmg ?? 1;
-        const nextShield = (target.shieldHp || 1) - dmg;
-        const event: AssaultEvent = {
-          kind: 'strike_unit',
-          from: intent.origin,
-          to: intent.target,
-          dmg,
-        };
-        if (nextShield <= 0) {
-          board[intent.target.r][intent.target.c] = makeBlightCell('spore', 1);
-          event.killedUnit = true;
-        } else {
-          board[intent.target.r][intent.target.c] = { ...target, shieldHp: nextShield };
+        core.hp = Math.max(0, core.hp - dmg);
+        coreDamage += dmg;
+        events.push({ kind: 'strike_core', from: intent.origin, to: intent.target, dmg });
+      } else if (intent.kind === 'strike_unit') {
+        const target = board[intent.target.r][intent.target.c];
+        if (target?.faction === 'unit') {
+          const dmg = intent.dmg ?? 1;
+          const nextShield = (target.shieldHp || 1) - dmg;
+          const event: AssaultEvent = {
+            kind: 'strike_unit',
+            from: intent.origin,
+            to: intent.target,
+            dmg,
+          };
+          if (nextShield <= 0) {
+            board[intent.target.r][intent.target.c] = makeBlightCell('spore', 1);
+            event.killedUnit = true;
+          } else {
+            board[intent.target.r][intent.target.c] = { ...target, shieldHp: nextShield };
+          }
+          events.push(event);
         }
-        events.push(event);
-      }
-    } else {
-      const src = board[intent.origin.r][intent.origin.c];
-      const dest = board[intent.target.r][intent.target.c];
-      const sameCell =
-        intent.origin.r === intent.target.r && intent.origin.c === intent.target.c;
-      if (src && !sameCell && dest === null) {
-        board[intent.target.r][intent.target.c] = src;
-        board[intent.origin.r][intent.origin.c] = null;
-        events.push({ kind: 'advance', from: intent.origin, to: intent.target });
+      } else {
+        const dest = board[intent.target.r][intent.target.c];
+        const sameCell =
+          intent.origin.r === intent.target.r && intent.origin.c === intent.target.c;
+        if (!sameCell && dest === null) {
+          board[intent.target.r][intent.target.c] = source;
+          board[intent.origin.r][intent.origin.c] = null;
+          events.push({ kind: 'advance', from: intent.origin, to: intent.target });
+        }
       }
     }
-  }
 
-  // Garrison units return fire once per assault.
-  const garrison = performGarrisonActions(state, board);
-  const garrisonMult = 1 + state.combo * 0.5 + state.stageArcMult;
-  const garrisonScore =
-    garrison.kills > 0 || garrison.hits > 0
-      ? Math.round((garrison.kills * 70 + garrison.hits * 15) * garrisonMult)
-      : 0;
+    // Garrison units return fire after every enemy action.
+    const garrison = performGarrisonActions(state, board);
+    garrisonKills = garrison.kills;
+    garrisonHits = garrison.hits;
+    const garrisonMult = 1 + state.combo * 0.5 + state.stageArcMult;
+    garrisonScore =
+      garrisonKills > 0 || garrisonHits > 0
+        ? Math.round((garrisonKills * 70 + garrisonHits * 15) * garrisonMult)
+        : 0;
+  }
 
   const blightCountAfter = countBlightCells(board);
   const coreBreached = core.hp <= 0;
   const overloaded = blightCountAfter >= BLIGHT_OVERLOAD_LIMIT;
-  // Continuous loop: the wave resolves itself once no affordable unit remains
-  // (the cheapest deployment costs 2 energy). No manual assault step.
-  const outOfEnergy = state.wave.budget.energy < 2;
-  const waveCleared = !coreBreached && !overloaded && outOfEnergy;
+  const riftAfter = getRiftInfo(board);
+  const waveCleared = !coreBreached && !overloaded && riftAfter === null;
   const stageCleared = waveCleared && state.wave.index >= state.wave.total;
+
+  // The wave no longer ends because the player ran dry. Instead, an empty
+  // budget triggers a SURGE: +2 energy and fresh Blight pour from the Rift.
+  let surgeCount = state.wave.surgeCount;
+  let surged = false;
+  let energy = state.wave.budget.energy;
+  if (riftAfter && !coreBreached && !overloaded && !waveCleared && energy < 2) {
+    surged = true;
+    surgeCount += 1;
+    energy = Math.min(state.wave.budget.maxEnergy, energy + 2);
+    const spawnCount = 1 + (surgeCount >= 3 ? 1 : 0) + (riftAfter.hp <= 1 ? 1 : 0);
+    const spawned = spawnSurgeReinforcements(
+      board,
+      riftAfter,
+      state.core,
+      spawnCount,
+      surgeCount
+    );
+    for (const pt of spawned) {
+      events.push({
+        kind: 'spawn',
+        from: { r: riftAfter.r, c: riftAfter.c },
+        to: pt,
+      });
+    }
+  }
 
   let phase: RunState['phase'] = state.phase;
   let gameOverReason: RunState['gameOverReason'] = null;
@@ -1977,9 +2138,11 @@ export function resolveEnemyTick(
   const nextWave: WaveState = {
     ...state.wave,
     phase: stageCleared ? 'STAGE_CLEAR' : waveCleared ? 'WAVE_CLEAR' : 'DEPLOY',
+    budget: { ...state.wave.budget, energy },
     intents: [],
     coreDamage,
-    kills: state.wave.kills + garrison.kills,
+    kills: state.wave.kills + garrisonKills,
+    surgeCount,
   };
 
   const nextState: RunState = {
@@ -1991,8 +2154,7 @@ export function resolveEnemyTick(
     wave: nextWave,
     stageScore: state.stageScore + garrisonScore,
     totalScore: state.totalScore + garrisonScore,
-    coins: state.coins + (waveCleared ? state.wave.budget.energy * 2 : 0),
-    combo: garrison.kills > 0 ? state.combo + 1 : state.combo,
+    combo: garrisonKills > 0 ? state.combo + 1 : state.combo,
   };
 
   return {
@@ -2004,6 +2166,7 @@ export function resolveEnemyTick(
     coreDamage,
     waveCleared,
     stageCleared,
+    surged,
   };
 }
 
@@ -2180,7 +2343,7 @@ export function applySingleBomb(
   if (idx !== -1) nextConsumables.splice(idx, 1);
 
   return {
-    nextState: {
+    nextState: settleWaveIfRiftGone({
       ...state,
       phase: 'PLAYING',
       board,
@@ -2190,7 +2353,7 @@ export function applySingleBomb(
       totalScore: state.totalScore + points,
       coins: state.coins + goldEarned,
       gameOverReason: null,
-    },
+    }),
     clearedCoords,
     clearedColors,
     points,
@@ -2233,7 +2396,7 @@ export function applyReviveBlast(state: RunState): {
   const nextLoadout = createLoadout(state.stage, state.blockMods.mod_enchant_craft || 0);
 
   return {
-    nextState: {
+    nextState: settleWaveIfRiftGone({
       ...state,
       phase: 'PLAYING',
       board,
@@ -2242,7 +2405,7 @@ export function applyReviveBlast(state: RunState): {
       swapsRemaining: Math.max(1, state.swapsRemaining),
       reviveUsed: true,
       gameOverReason: null,
-    },
+    }),
     clearedCoords,
     clearedColors,
   };
@@ -2281,6 +2444,7 @@ export function createNewRun(luckyStart = false): RunState {
       intents: [],
       kills: 0,
       coreDamage: 0,
+      surgeCount: 0,
     },
     stageScore: 0,
     totalScore: 0,
@@ -2470,6 +2634,7 @@ export function advanceToNextStage(state: RunState): RunState {
       intents: [],
       kills: 0,
       coreDamage: 0,
+      surgeCount: 0,
     },
     shopOfferings: [],
     gameOverReason: null,

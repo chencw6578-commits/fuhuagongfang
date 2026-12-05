@@ -8,6 +8,7 @@ import {
   Coins,
   Crown,
   Flame,
+  Gem,
   HelpCircle,
   Home,
   MapPin,
@@ -55,6 +56,7 @@ import {
   deployAndTick,
   evaluatePlacePreview,
   generateShopOfferings,
+  getRiftInfo,
   getUnitEnergyCost,
   getUnitStats,
   MAX_CONSUMABLES,
@@ -259,6 +261,36 @@ export default function App() {
       setTurnBanner(null);
     }, 1450);
   }, []);
+
+  // Once the Rift is broken, every path (deployment, bomb, revive) funnels
+  // through this single transition so the next wave starts automatically.
+  useEffect(() => {
+    if (run.phase !== 'PLAYING') return;
+    if (run.wave.phase !== 'WAVE_CLEAR' && run.wave.phase !== 'STAGE_CLEAR') return;
+    if (stageTransitionTimerRef.current !== null) {
+      window.clearTimeout(stageTransitionTimerRef.current);
+    }
+    const wasStageClear = run.wave.phase === 'STAGE_CLEAR';
+    stageTransitionTimerRef.current = window.setTimeout(() => {
+      if (wasStageClear) {
+        setRun((latest) => {
+          if (latest.phase !== 'PLAYING') return latest;
+          const { nextState: shopState, stageGoldBonus: bonus } = transitionToShop(latest, false);
+          setStageGoldBonus(bonus);
+          AudioManager.playStageClear();
+          return shopState;
+        });
+      } else {
+        setRun((latest) => (latest.phase === 'PLAYING' ? advanceWave(latest) : latest));
+      }
+    }, 900);
+    return () => {
+      if (stageTransitionTimerRef.current !== null) {
+        window.clearTimeout(stageTransitionTimerRef.current);
+        stageTransitionTimerRef.current = null;
+      }
+    };
+  }, [run.phase, run.wave.phase, run.wave.index]);
 
   const playSteppedTally = useCallback(
     (steps: ScoreStep[]) => {
@@ -558,7 +590,7 @@ export default function App() {
       }
 
       const enemyMoves = tick.events
-        .filter((e) => e.kind === 'advance')
+        .filter((e) => e.kind === 'advance' || e.kind === 'spawn')
         .map((e) => e.to);
       const turnEndSummary: TurnEndSummary = {
         infectedCoords: enemyMoves,
@@ -596,6 +628,9 @@ export default function App() {
         emitClearFeedbackEffects(feedback, nextState.combo);
       }
       triggerShake(tick.coreDamage > 0 ? 'hard' : 'normal');
+      if (tick.surged) {
+        showTurnCueBanner(t(lang, 'SURGE! +2 Energy', '涌潮！+2 能量'), true);
+      }
 
       setSelectedTileUid(null);
       setHoverCoord(null);
@@ -604,27 +639,8 @@ export default function App() {
         window.setTimeout(() => AudioManager.playGameOver(), 460);
         return;
       }
-
-      // The tick animation already fills this window, so following up here is
-      // continuous rather than a pause.
-      const settleDelay = unitType === 'ram' ? 1200 : 900;
-      if (tick.stageCleared) {
-        stageTransitionTimerRef.current = window.setTimeout(() => {
-          setRun((latest) => {
-            if (latest.phase !== 'PLAYING') return latest;
-            const { nextState: shopState, stageGoldBonus: bonus } = transitionToShop(latest, false);
-            setStageGoldBonus(bonus);
-            AudioManager.playStageClear();
-            return shopState;
-          });
-        }, settleDelay);
-      } else if (tick.waveCleared) {
-        stageTransitionTimerRef.current = window.setTimeout(() => {
-          setRun((latest) => (latest.phase === 'PLAYING' ? advanceWave(latest) : latest));
-        }, settleDelay);
-      }
     },
-    [emitClearFeedbackEffects, triggerShake]
+    [emitClearFeedbackEffects, lang, showTurnCueBanner, triggerShake]
   );
 
   const isDragActive = dragSession !== null;
@@ -1092,9 +1108,15 @@ export default function App() {
   const comboMultBonus = Number((run.combo * 0.5).toFixed(2));
   const arcMultBonus = Number(run.stageArcMult.toFixed(2));
   const currentMultiplier = Number((1 + comboMultBonus + arcMultBonus).toFixed(2));
+  const riftInfo = getRiftInfo(run.board);
+  const riftProgress = riftInfo
+    ? 1 - riftInfo.hp / Math.max(1, riftInfo.maxHp)
+    : 1;
   const wavePct = Math.min(
     100,
-    Math.round(((run.wave.index - 1) / Math.max(1, run.wave.total)) * 100)
+    Math.round(
+      ((run.wave.index - 1 + riftProgress) / Math.max(1, run.wave.total)) * 100
+    )
   );
   const canCashOutEarly = false;
   const activeModsList = (Object.entries(run.blockMods) as [BlockModId, number][]).filter(
@@ -1322,6 +1344,19 @@ export default function App() {
                 >
                   {t(lang, `W${run.wave.index}/${run.wave.total}`, `波${run.wave.index}/${run.wave.total}`)}
                 </span>
+                {riftInfo && (
+                  <span
+                    title={t(lang, 'Rift integrity — break it to clear this wave', '裂隙完整度 — 击破即守住本波')}
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-extrabold text-[11px] border shrink-0 ${
+                      riftInfo.hp <= 1
+                        ? 'bg-rose-950/90 border-rose-400 text-rose-200 animate-pulse'
+                        : 'bg-fuchsia-950/90 border-fuchsia-500/70 text-fuchsia-200'
+                    }`}
+                  >
+                    <Gem className="w-3 h-3" />
+                    {riftInfo.hp}/{riftInfo.maxHp}
+                  </span>
+                )}
                 <span
                   title={t(lang, 'Core Beacon HP', '核心信标生命值')}
                   className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-extrabold text-[11px] border shrink-0 ${
@@ -2010,6 +2045,9 @@ export default function App() {
             swapMode={swapMode}
             swapHasSource={Boolean(swapSource)}
             language={lang}
+            riftHp={riftInfo?.hp ?? null}
+            riftMaxHp={riftInfo?.maxHp ?? 4}
+            surgeCount={run.wave.surgeCount}
             onTilePointerDown={handleTilePointerDown}
             onRotateTile={handleRotateTile}
             onToggleSwapMode={handleToggleSwapMode}
@@ -2018,8 +2056,8 @@ export default function App() {
           <div className="hidden sm:inline-block text-xs text-slate-400 text-center">
             {t(
               lang,
-              'Pick a unit, then tap a highlighted cell to deploy · ⚡ energy caps deployments per wave · Space starts the assault · S Swap · tap a same-type unit to Merge into an Elite.',
-              '选中兵种后点击高亮格部署 · 能量⚡决定本波部署次数 · 空格开战 · S 换位 · 点击相邻同型单位合成精锐。'
+              'Pick a unit, then tap a highlighted cell to deploy · Break the Rift to clear the wave · Running dry triggers a Surge · S Swap · tap a same-type unit to Merge.',
+              '选中兵种后点击高亮格部署 · 击破裂隙即守住本波 · 能量见底触发涌潮 · S 换位 · 点击相邻同型单位合成精锐。'
             )}
           </div>
         </section>

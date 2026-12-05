@@ -266,8 +266,8 @@ export const UnitGuideModal: React.FC<UnitGuideModalProps> = ({
             <p className="leading-relaxed text-purple-200/90">
               {t(
                 language,
-                'You get a limited pool of ⚡ energy each wave — deploy any mix of units, then hit "Start Assault". Enemies strike with telegraphed intents: adjacent to the Core they batter it, adjacent to units they break shields, otherwise they creep toward the Core. Core HP is PERMANENT across the whole run and only repairs heal it — hit 0 and the run ends. If 30+ cells are corrupted the defense collapses too. Rock blocks movement; Repair Pads restore shields during the assault; Barrier tiles resist infection. Tap a same-type adjacent unit to MERGE into an Elite (+shield, frees a cell).',
-                '每波获得固定 ⚡ 能量，可自由配比部署任意兵种，然后点「开战」。腐化按预告意图行动：贴着核心就攻击核心、贴着友军就破盾、否则朝核心蠕动。核心 HP 跨关永久累积，只有维修才能回复，归零即败；腐化占满 30 格防线同样崩溃。岩石阻挡移动；交战阶段维修台恢复护盾；屏障格免疫感染。点击相邻同型单位可【合并】为精锐（护盾+1、腾出格子）。'
+                'Each wave spawns a Rift (4 integrity) somewhere on the board — break it and the wave ends instantly. Every deployment triggers one telegraphed enemy action. When energy runs dry a SURGE refills +2 energy and pours reinforcements out of the Rift; at 1 integrity the Rift becomes enraged. Core HP is PERMANENT across the run and only repairs heal it — hit 0 and the run ends. If 30+ cells are corrupted the defense collapses too. Rock blocks movement; Repair Pads restore shields during the fight; Barrier tiles resist infection. Tap a same-type adjacent unit to MERGE into an Elite (+shield, frees a cell).',
+                '每波会在棋盘随机位置生成一个裂隙（4 点完整度）——击破它，本波立即结束。每次部署后腐化都会按预告意图行动。能量见底会触发【涌潮】：+2 能量，并从裂隙涌出增援；裂隙只剩 1 点时进入狂暴。核心 HP 跨关永久累积，只有维修才能回复，归零即败；腐化占满 30 格防线同样崩溃。岩石阻挡移动；交战时维修台恢复护盾；屏障格免疫感染。点击相邻同型单位可【合并】为精锐（护盾+1、腾出格子）。'
               )}
             </p>
           </div>
