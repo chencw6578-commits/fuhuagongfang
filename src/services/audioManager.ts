@@ -119,6 +119,13 @@ class WebAudioEngine {
     this.tone(85, 0.34, 'triangle', 0.18, 0.02, 28);
   }
 
+  playRamCrush(isCrush: boolean): void {
+    this.tone(180, 0.12, 'triangle', 0.13, 0, 95);
+    if (isCrush) {
+      this.tone(110, 0.22, 'sawtooth', 0.12, 0.03, 52);
+    }
+  }
+
   playStageClear(): void {
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((n, idx) => {

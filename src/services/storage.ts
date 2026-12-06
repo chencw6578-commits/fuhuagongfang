@@ -1,24 +1,40 @@
-import { ALL_UNIT_TYPES } from '../game/catalog';
-import { createCoreState } from '../game/engine';
-import { getStageCorePos } from '../game/stageThemes';
-import { PersistentStats, RunState } from '../game/types';
+import { ALL_META_UPGRADES, ALL_UNIT_TYPES } from '../game/catalog';
+import { GRID_SIZE } from '../game/engine';
+import { MetaUpgradeId, PersistentStats, RunState } from '../game/types';
 
-// v4: wave-defense structure (loadout + wave state). Older saves are dropped.
-const RUN_STORAGE_KEY = 'block_rogue_siege_run_v9';
+const RUN_STORAGE_KEY = 'block_rogue_td_run_v11';
 const STATS_STORAGE_KEY = 'block_rogue_stats_v1';
+
+export function createDefaultMetaUpgrades(): Record<MetaUpgradeId, number> {
+  return {
+    core_plating: 0,
+    starter_energy: 0,
+    reserve_gold: 0,
+    blueprint_mastery: 0,
+    tactical_kit: 0,
+  };
+}
 
 export const DEFAULT_STATS: PersistentStats = {
   bestScore: 0,
   bestStage: 1,
+  bestEndlessStage: 0,
   runsPlayed: 0,
+  victories: 0,
+  techCores: 0,
+  metaUpgrades: createDefaultMetaUpgrades(),
   muted: false,
-  language: 'en',
+  language: 'zh',
 };
 
 export function saveRunState(state: RunState): void {
   try {
     if (state.phase === 'TITLE' || state.phase === 'GAME_OVER') {
       localStorage.removeItem(RUN_STORAGE_KEY);
+      return;
+    }
+    // Persist only stable PREP or SHOP states so reloading never catches mid-battle or transition timers
+    if (state.phase === 'PLAYING' && state.wave.phase !== 'PREP') {
       return;
     }
     localStorage.setItem(RUN_STORAGE_KEY, JSON.stringify(state));
@@ -32,27 +48,15 @@ export function loadRunState(): RunState | null {
     const raw = localStorage.getItem(RUN_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as RunState;
-    if (!parsed || !Array.isArray(parsed.board) || parsed.board.length !== 7) {
+    if (!parsed || !Array.isArray(parsed.board) || parsed.board.length !== GRID_SIZE) {
       return null;
     }
     if (parsed.phase !== 'PLAYING' && parsed.phase !== 'SHOP') {
       return null;
     }
-    // Wave-defense saves must carry a valid wave state.
-    if (!parsed.wave || typeof parsed.wave.index !== 'number') {
+    if (!parsed.wave || !Array.isArray(parsed.draft) || !parsed.core) {
       return null;
     }
-    if (typeof parsed.wave.surgeCount !== 'number') parsed.wave.surgeCount = 0;
-    if (typeof parsed.wave.tickCount !== 'number') parsed.wave.tickCount = 0;
-    if (!parsed.wave.budget || typeof parsed.wave.budget.energy !== 'number') {
-      return null;
-    }
-    if (!Array.isArray(parsed.terrain) || parsed.terrain.length !== 7) {
-      parsed.terrain = Array.from({ length: 7 }, () => Array.from({ length: 7 }, () => null));
-    }
-    if (!Array.isArray(parsed.loadout)) return null;
-    if (parsed.swapsRemaining === undefined) parsed.swapsRemaining = 1;
-    if (parsed.boss === undefined) parsed.boss = null;
     if (!parsed.unitLevels) {
       parsed.unitLevels = { flank: 1, pulse: 1, ram: 1, blast: 1 };
     } else {
@@ -60,32 +64,15 @@ export function loadRunState(): RunState | null {
         if (!parsed.unitLevels[id]) parsed.unitLevels[id] = 1;
       }
     }
-    if (typeof parsed.crushesThisRun !== 'number') parsed.crushesThisRun = 0;
-    if (typeof parsed.growthBaseBonus !== 'number') parsed.growthBaseBonus = 0;
-    if (typeof parsed.stageStars !== 'number') parsed.stageStars = 0;
-    // Migrate saves created before the Core Beacon existed
-    if (
-      !parsed.core ||
-      typeof parsed.core.hp !== 'number' ||
-      typeof parsed.core.maxHp !== 'number'
-    ) {
-      parsed.core = createCoreState(parsed.stage);
-    } else {
-      const pos = getStageCorePos(parsed.stage);
-      parsed.core = {
-        r: pos.r,
-        c: pos.c,
-        hp: Math.max(0, Math.min(pos.maxHp, parsed.core.hp)),
-        maxHp: pos.maxHp,
-      };
+    if (!parsed.damageByType) {
+      parsed.damageByType = { flank: 0, pulse: 0, ram: 0, blast: 0 };
     }
-    // The core cell must stay clear of units, blight and terrain
-    if (parsed.board[parsed.core.r]?.[parsed.core.c] !== undefined) {
-      parsed.board[parsed.core.r][parsed.core.c] = null;
-    }
-    if (parsed.terrain[parsed.core.r]) {
-      parsed.terrain[parsed.core.r][parsed.core.c] = null;
-    }
+    if (!parsed.difficulty) parsed.difficulty = 'standard';
+    if (typeof parsed.endlessMode !== 'boolean') parsed.endlessMode = false;
+    if (typeof parsed.victoryPromptPending !== 'boolean') parsed.victoryPromptPending = false;
+    if (typeof parsed.metaShockwaveCdReduction !== 'number') parsed.metaShockwaveCdReduction = 0;
+    if (typeof parsed.wave.coreSkillCooldown !== 'number') parsed.wave.coreSkillCooldown = 0;
+    if (typeof parsed.wave.killsSinceEnergy !== 'number') parsed.wave.killsSinceEnergy = 0;
     return parsed;
   } catch {
     return null;
@@ -104,7 +91,19 @@ export function loadStats(): PersistentStats {
   try {
     const raw = localStorage.getItem(STATS_STORAGE_KEY);
     if (!raw) return DEFAULT_STATS;
-    return { ...DEFAULT_STATS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw) as Partial<PersistentStats>;
+    const mergedMeta = {
+      ...createDefaultMetaUpgrades(),
+      ...(parsed.metaUpgrades || {}),
+    };
+    for (const id of ALL_META_UPGRADES) {
+      if (typeof mergedMeta[id] !== 'number') mergedMeta[id] = 0;
+    }
+    return {
+      ...DEFAULT_STATS,
+      ...parsed,
+      metaUpgrades: mergedMeta,
+    };
   } catch {
     return DEFAULT_STATS;
   }

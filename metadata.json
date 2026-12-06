@@ -1,6 +1,6 @@
 {
   "name": "Block Rogue",
-  "description": "A flat-geometric 8x8 block puzzle roguelike with elemental block synergies, passive relics, and tactical consumables.",
+  "description": "A 9x9 Merge Grid Tower Defense roguelike with electric arc fences, star merging, directional ram shoves, relics, and tactical support items.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

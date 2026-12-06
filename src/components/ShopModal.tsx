@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
-import { ArrowRight, Check, Coins, Film, RefreshCw } from 'lucide-react';
-import { ALL_UNIT_TYPES } from '../game/catalog';
-import { getUnitStats, MAX_CONSUMABLES, MAX_RELICS } from '../game/engine';
+import { ArrowRight, Check, Coins, Film, RefreshCw, Zap } from 'lucide-react';
+import {
+  ALL_UNIT_TYPES,
+  getShopCardPrice,
+  SHOP_ENERGY_BOOST_AMOUNT,
+  SHOP_ENERGY_BOOST_COST,
+  SHOP_REROLL_GOLD_COST,
+} from '../game/catalog';
+import { MAX_CONSUMABLES, MAX_RELICS } from '../game/engine';
 import {
   BLOCK_MOD_COPY,
   CONSUMABLE_COPY,
@@ -25,11 +31,12 @@ interface ShopModalProps {
   run: RunState;
   stageGoldBonus: number;
   language: Language;
-  onPickCard: (card: ShopCard) => void;
+  onBuyCard: (card: ShopCard) => void;
+  onBuyEnergyBoost: () => void;
   onTakeAllAd: () => void;
   onPaidReroll: () => void;
   onAdReroll: () => void;
-  onSkipShop: () => void;
+  onProceedNext: () => void;
 }
 
 function getCardMeta(card: ShopCard, run: RunState): ItemCopy {
@@ -39,26 +46,31 @@ function getCardMeta(card: ShopCard, run: RunState): ItemCopy {
     const uid = card.itemId as UnitType;
     const uCopy = UNIT_COPY[uid];
     const curLv = run.unitLevels[uid] || 1;
-    const curStats = getUnitStats(uid, curLv);
-    const nextStats = getUnitStats(uid, curLv + 1);
-    const extraPerkEn =
-      uid === 'pulse' && curLv + 1 === 2
-        ? ' Unlocks Range 2 Cross!'
-        : nextStats.dmg > curStats.dmg
-        ? ` DMG ${curStats.dmg}→${nextStats.dmg}!`
-        : '';
-    const extraPerkZh =
-      uid === 'pulse' && curLv + 1 === 2
-        ? ' 解锁2格超远十字！'
-        : nextStats.dmg > curStats.dmg
-        ? ` 伤害 ${curStats.dmg}→${nextStats.dmg}！`
-        : '';
+    const nextLv = curLv + 1;
+
+    let perkEn = `Permanent +1 Damage (total +${Math.max(1, nextLv - 2)}) to all deployed units of this class.`;
+    let perkZh = `该兵种全场所有星级单位永久 +1 伤害（累计 +${Math.max(1, nextLv - 2)}）。`;
+    if (nextLv === 2) {
+      if (uid === 'pulse') {
+        perkEn = 'Unlocks +1 Cross Laser Range across all stars!';
+        perkZh = '解锁十字激光射程永久 +1 格！';
+      } else if (uid === 'flank') {
+        perkEn = 'Unlocks +1 Arc Fence Link Range across all stars!';
+        perkZh = '解锁电弧哨兵连线距离永久 +1 格！';
+      } else if (uid === 'ram') {
+        perkEn = 'Unlocks +1 Hydraulic Ram Reach across all stars!';
+        perkZh = '解锁重锤推土机冲击射程永久 +1 格！';
+      } else if (uid === 'blast') {
+        perkEn = 'Unlocks +2 Mortar Bombing Range across all stars!';
+        perkZh = '解锁炼金迫击炮索敌射程永久 +2 格！';
+      }
+    }
 
     return {
-      nameEn: `${uCopy.nameEn} Lv.${curLv + 1}`,
-      nameZh: `${uCopy.nameZh} Lv.${curLv + 1}`,
-      descEn: `Kill Base ${curStats.baseScorePerKill}→${nextStats.baseScorePerKill}, Mult +${curStats.multAdd}×→+${nextStats.multAdd}×.${extraPerkEn}`,
-      descZh: `击杀基础分 ${curStats.baseScorePerKill}→${nextStats.baseScorePerKill}，倍率 +${curStats.multAdd}×→+${nextStats.multAdd}×。${extraPerkZh}`,
+      nameEn: `${uCopy.nameEn} Lv.${nextLv}`,
+      nameZh: `${uCopy.nameZh} Lv.${nextLv}`,
+      descEn: perkEn,
+      descZh: perkZh,
       rarity: card.rarity,
     };
   }
@@ -94,9 +106,9 @@ function getCategoryStyle(category: ShopCard['category']) {
   };
 }
 
-function getRarityFrame(rarity: ShopCard['rarity'], isSelected: boolean) {
-  if (isSelected) {
-    return 'bg-[#1D283A] border-sky-400 ring-2 ring-sky-400/50 -translate-y-0.5 shadow-[0_14px_28px_rgba(14,165,233,0.2)]';
+function getRarityFrame(rarity: ShopCard['rarity'], isPurchased: boolean) {
+  if (isPurchased) {
+    return 'bg-[#121923] border-emerald-500/60 opacity-75';
   }
   if (rarity === 'epic') {
     return 'bg-gradient-to-b from-[#1D2434] to-[#261D36] border-amber-500/60 hover:border-amber-400';
@@ -111,18 +123,21 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   run,
   stageGoldBonus,
   language,
-  onPickCard,
+  onBuyCard,
+  onBuyEnergyBoost,
   onTakeAllAd,
   onPaidReroll,
   onAdReroll,
-  onSkipShop,
+  onProceedNext,
 }) => {
-  const [selectedUid, setSelectedUid] = useState<string | null>(null);
   const [hoveredRelic, setHoveredRelic] = useState<RelicId | null>(null);
 
-  const rerollCost = 3;
-  const canPaidReroll = !run.shopRerollUsedPaid && run.coins >= rerollCost;
+  const canPaidReroll = run.coins >= SHOP_REROLL_GOLD_COST;
   const canAdReroll = !run.shopRerollUsedAd;
+  const hasRemainingCards = run.shopOfferings.some((c) => !c.purchased);
+  const currentSurge = run.nextStageBonusEnergy || 0;
+  const canBuyEnergyBoost =
+    run.coins >= SHOP_ENERGY_BOOST_COST && currentSurge < SHOP_ENERGY_BOOST_AMOUNT * 2;
 
   const activeModsList = (Object.entries(run.blockMods) as [BlockModId, number][]).filter(
     ([, count]) => count > 0
@@ -131,9 +146,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 
   const categoryLabel = (cat: ShopCard['category']) => {
     if (cat === 'relic') return t(language, 'Passive Relic', '被动遗物');
-    if (cat === 'unit_upgrade') return t(language, 'Unit Blueprint', '兵种蓝图');
-    if (cat === 'consumable') return t(language, 'Consumable', '战术道具');
-    return t(language, 'Craft Upgrade', '工坊强化');
+    if (cat === 'unit_upgrade') return t(language, 'Tower Blueprint', '炮塔蓝图');
+    if (cat === 'consumable') return t(language, 'Tactical Item', '战地道具');
+    return t(language, 'Workshop Mod', '工坊模组');
   };
 
   const rarityLabel = (rarity: ShopCard['rarity']) => {
@@ -142,13 +157,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     return t(language, 'Common', '普通');
   };
 
-  const handleConfirmSingle = () => {
-    const picked = run.shopOfferings.find((c) => c.uid === selectedUid);
-    if (picked) onPickCard(picked);
-  };
-
   return (
-    <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm overflow-y-auto">
+    <div className="fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
       <div className="min-h-full flex items-center justify-center p-3 sm:p-4">
         <div className="w-full max-w-3xl bg-[#111722] border border-slate-700 rounded-2xl p-4 sm:p-6 shadow-[0_24px_60px_rgba(0,0,0,0.65)] my-auto text-slate-100">
           {/* Header */}
@@ -157,24 +167,30 @@ export const ShopModal: React.FC<ShopModalProps> = ({
               <div className="text-xs font-bold text-emerald-400 flex flex-wrap items-center gap-2">
                 <span>
                   {run.boss
-                    ? t(language, `Boss Wave ${run.stage} Repelled`, `第 ${run.stage} 波首领已击退`)
-                    : t(language, `Wave ${run.stage} Survived`, `第 ${run.stage} 波守卫成功`)}
+                    ? t(language, `Boss Stage ${run.stage} Cleared`, `第 ${run.stage} 关首领已击溃`)
+                    : t(language, `Stage ${run.stage} Cleared`, `第 ${run.stage} 关防守成功`)}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-num text-amber-300">
-                  +{stageGoldBonus} {t(language, 'Gold Earned', '金币奖励')}
-                  {run.boss ? t(language, ' (incl. +6g Bounty)', '（含 +6g 首领赏金）') : ''}
+                  +{stageGoldBonus} {t(language, 'Gold', '金币')} · {'★'.repeat(run.stageStars)}
                 </span>
               </div>
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-1">
-                {t(language, 'Choose Your Reinforcement', '选择你的战备强化')}
+                {t(language, 'Gold Supply Depot', '战备金币补给站')}
               </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {t(
+                  language,
+                  'Spend Gold to buy as many upgrades as you can afford, reroll stock, or save for interest.',
+                  '用金币自由购买多项强化或刷新货架！余下金币也可保留触发战备利息。'
+                )}
+              </p>
             </div>
 
             <div className="flex items-center gap-3 text-sm shrink-0 px-3 py-1.5 rounded-xl bg-[#182030] border border-slate-700">
               <div className="flex items-center gap-1.5 font-mono-num font-extrabold text-amber-300">
                 <Coins className="w-4 h-4 text-amber-400" />
-                <span>{run.coins}</span>
+                <span>{run.coins}g</span>
               </div>
               <span aria-hidden="true" className="text-slate-600">|</span>
               <span className="text-xs text-slate-300 font-semibold font-mono-num">
@@ -183,26 +199,29 @@ export const ShopModal: React.FC<ShopModalProps> = ({
             </div>
           </div>
 
-          {/* 3 Collectible Upgrade Cards */}
+          {/* 3 Gold-Priced Offerings */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mt-5">
             {run.shopOfferings.map((card) => {
               const meta = getCardMeta(card, run);
               const style = getCategoryStyle(card.category);
-              const isSelected = selectedUid === card.uid;
+              const isPurchased = Boolean(card.purchased);
+              const price = card.cost ?? getShopCardPrice(card.category, card.rarity);
 
-              const isRelicFull =
-                card.category === 'relic' && run.relics.length >= MAX_RELICS;
+              const isRelicBlocked =
+                card.category === 'relic' &&
+                (run.relics.length >= MAX_RELICS || run.relics.includes(card.itemId as RelicId));
               const isConsumableFull =
                 card.category === 'consumable' && run.consumables.length >= MAX_CONSUMABLES;
+              const slotBlocked = !isPurchased && (isRelicBlocked || isConsumableFull);
+              const canAfford = run.coins >= price;
+              const canBuy = !isPurchased && !slotBlocked && canAfford;
 
               return (
-                <button
+                <div
                   key={card.uid}
-                  type="button"
-                  onClick={() => setSelectedUid(card.uid)}
-                  className={`group relative overflow-hidden text-left rounded-xl p-4 pt-4.5 border transition-all duration-150 flex flex-col justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${getRarityFrame(
+                  className={`relative overflow-hidden text-left rounded-xl p-4 pt-4.5 border transition-all duration-150 flex flex-col justify-between ${getRarityFrame(
                     card.rarity,
-                    isSelected
+                    isPurchased
                   )}`}
                 >
                   <div
@@ -215,19 +234,16 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       <span className={`font-bold ${style.kicker}`}>
                         {categoryLabel(card.category)}
                       </span>
-                      <span className="flex items-center gap-1.5">
-                        <span
-                          className={
-                            card.rarity === 'epic'
-                              ? 'text-amber-300 font-bold'
-                              : card.rarity === 'rare'
-                              ? 'text-sky-300 font-bold'
-                              : 'text-slate-400 font-semibold'
-                          }
-                        >
-                          {rarityLabel(card.rarity)}
-                        </span>
-                        {isSelected && <Check className="w-4 h-4 text-emerald-400 stroke-[3]" />}
+                      <span
+                        className={
+                          card.rarity === 'epic'
+                            ? 'text-amber-300 font-bold'
+                            : card.rarity === 'rare'
+                            ? 'text-sky-300 font-bold'
+                            : 'text-slate-400 font-semibold'
+                        }
+                      >
+                        {rarityLabel(card.rarity)}
                       </span>
                     </div>
 
@@ -247,22 +263,82 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                     </p>
                   </div>
 
-                  {(isRelicFull || isConsumableFull) && (
-                    <p className="mt-3 text-xs font-bold text-amber-300">
-                      {t(
-                        language,
-                        'Slots full — converts to bonus Gold',
-                        '栏位已满 — 自动转化为金币奖励'
-                      )}
-                    </p>
-                  )}
-                </button>
+                  <div className="mt-4 pt-3 border-t border-slate-800/80">
+                    {isPurchased ? (
+                      <div className="w-full py-2 px-3 rounded-lg bg-emerald-950/60 border border-emerald-500/50 text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5">
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        <span>{t(language, 'Purchased', '已购入')}</span>
+                      </div>
+                    ) : slotBlocked ? (
+                      <div className="w-full py-2 px-3 rounded-lg bg-slate-900 border border-slate-700 text-amber-300 text-xs font-bold text-center">
+                        {t(language, 'Slots Full', '栏位已满')}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!canBuy}
+                        onClick={() => onBuyCard(card)}
+                        className="w-full py-2 px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:bg-slate-800 disabled:text-slate-500 disabled:border disabled:border-slate-700 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Coins className="w-3.5 h-3.5" />
+                        <span className="font-mono-num">{price}g</span>
+                        <span>· {t(language, 'Buy', '购买')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
               );
             })}
           </div>
 
-          {/* Current Loadout Comparison Tray */}
-          <div className="mt-4 px-3 py-2.5 rounded-xl bg-[#161E2C] border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+          {/* Prep Energy Surge Strip */}
+          <div className="mt-3.5 px-3.5 py-2.5 rounded-xl bg-[#142235] border border-cyan-500/40 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-cyan-950 border border-cyan-500/60 flex items-center justify-center shrink-0">
+                <Zap className="w-4 h-4 text-cyan-300" />
+              </div>
+              <div className="text-xs">
+                <div className="font-bold text-cyan-200">
+                  {t(
+                    language,
+                    `Next Stage Prep Surge (+${SHOP_ENERGY_BOOST_AMOUNT}⚡)`,
+                    `下关开局增援充能 (+${SHOP_ENERGY_BOOST_AMOUNT}⚡)`
+                  )}
+                  {currentSurge > 0 && (
+                    <span className="ml-2 font-mono-num text-emerald-300">
+                      [{t(language, `Active +${currentSurge}⚡`, `已储备 +${currentSurge}⚡`)}]
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {t(
+                    language,
+                    'Start Stage ' + (run.stage + 1) + ' Wave 1 with extra deployment Energy (up to 2×).',
+                    `第 ${run.stage + 1} 关首波额外获得部署能量（每局商店最多购入 2 次）。`
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={!canBuyEnergyBoost}
+              onClick={onBuyEnergyBoost}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold bg-cyan-400 text-slate-950 hover:bg-cyan-300 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Coins className="w-3.5 h-3.5" />
+              <span className="font-mono-num">{SHOP_ENERGY_BOOST_COST}g</span>
+              <span>
+                ·{' '}
+                {currentSurge >= SHOP_ENERGY_BOOST_AMOUNT * 2
+                  ? t(language, 'Maxed', '已满')
+                  : t(language, `Buy +${SHOP_ENERGY_BOOST_AMOUNT}⚡`, `购买 +${SHOP_ENERGY_BOOST_AMOUNT}⚡`)}
+              </span>
+            </button>
+          </div>
+
+          {/* Current Loadout Tray */}
+          <div className="mt-3.5 px-3 py-2.5 rounded-xl bg-[#161E2C] border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-slate-300 font-bold">
                 {t(language, 'Current Build:', '当前构筑：')}
@@ -360,7 +436,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                 className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold border border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw className="w-4 h-4 text-sky-400" />
-                <span>{t(language, `Reroll (${rerollCost}g)`, `刷新 (${rerollCost}金币)`)}</span>
+                <span>
+                  {t(language, `Reroll (${SHOP_REROLL_GOLD_COST}g)`, `刷新 (${SHOP_REROLL_GOLD_COST}金币)`)}
+                </span>
               </button>
 
               <button
@@ -375,33 +453,23 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 
               <button
                 type="button"
-                disabled={run.shopTakeAllUsed}
+                disabled={run.shopTakeAllUsed || !hasRemainingCards}
                 onClick={onTakeAllAd}
                 className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold border border-amber-400/70 bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Film className="w-4 h-4" />
-                <span>{t(language, 'Take All 3 (Ad)', '看广告我全都要')}</span>
+                <span>{t(language, 'Take Remaining (Ad)', '看广告全收')}</span>
               </button>
             </div>
 
-            <div className="flex items-center gap-2 ml-auto">
-              <button
-                type="button"
-                onClick={onSkipShop}
-                className="px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-slate-400 hover:text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {t(language, 'Skip', '跳过')}
-              </button>
-              <button
-                type="button"
-                disabled={!selectedUid}
-                onClick={handleConfirmSingle}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span>{t(language, 'Claim & Next Wave', '领取并迎战下波')}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={onProceedNext}
+              className="ml-auto inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-extrabold bg-sky-500 text-slate-950 hover:bg-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>{t(language, `Deploy Stage ${run.stage + 1}`, `进军第 ${run.stage + 1} 关`)}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </div>

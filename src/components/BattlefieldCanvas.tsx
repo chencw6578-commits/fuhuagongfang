@@ -1,150 +1,119 @@
-import React, { useEffect, useImperativeHandle, useMemo, useRef } from 'react';
+import React, { useEffect, useImperativeHandle, useRef } from 'react';
 import {
-  canPlaceTileAt,
-  canSwapCells,
-  cloneBoard,
+  canMergeUnits,
+  computeFlankLinks,
+  getPredictedAirPaths,
+  getUnitActiveSynergies,
   GRID_SIZE,
+  inBounds,
+  isCoreCell,
+  previewUnitReach,
 } from '../game/engine';
 import {
-  BlockColor,
   Board,
-  Cell,
-  ClearPreviewEvaluation,
+  BossId,
+  CombatBeamFx,
+  CombatExplosionFx,
+  CombatFloatFx,
+  CombatPushFx,
   Coord,
   CoreState,
   Direction,
-  HandTile,
+  EnemyKind,
   Language,
+  QueuedSpawn,
+  RunState,
   TerrainGrid,
-  TileEnchantment,
-  TurnEndSummary,
+  UnitInstance,
   UnitType,
+  WavePhase,
 } from '../game/types';
+import {
+  ensureSpriteAssetsLoaded,
+  getCutoutSpriteCanvas,
+  getTerrainBackdropCanvas,
+} from '../services/spriteAssets';
 
-export interface RamVisualStep {
-  pushed: Array<{ from: Coord; to: Coord; cell: Cell }>;
-  crushPoints: Coord[];
-  hasCrush: boolean;
-}
-
-export interface CombatAnimPayload {
-  id: string;
-  unitType: UnitType | 'orbital';
-  origin: Coord;
-  direction?: Direction;
-  enchant?: TileEnchantment;
-  pulseRange?: number;
-  preBoard: Board;
-  postBoard: Board;
-  flankBeams: Array<{ from: Coord; to: Coord }>;
-  ramStep?: RamVisualStep;
-  crushDamage?: number;
-  killCoords: Coord[];
-  damageCoords: Coord[];
-  blastCenters: Coord[];
-  turnEndSummary: TurnEndSummary | null;
-  totalPoints: number;
-  wallCrushCount: number;
-  fullPurgeTriggered: boolean;
+export interface DragCandidate {
+  unitType: UnitType;
+  star: 1 | 2 | 3;
+  direction: Direction;
+  fromBoard?: Coord;
 }
 
 export interface BattlefieldCanvasHandle {
-  playCombatSequence: (payload: CombatAnimPayload) => void;
-  playSpreadSequence: (preBoard: Board, postBoard: Board, summary: TurnEndSummary) => void;
-  burstCells: (coords: Coord[], colors: Record<string, BlockColor>, intensity?: 'normal' | 'bomb') => void;
+  emitBeatFx: (fx: {
+    beams: CombatBeamFx[];
+    explosions: CombatExplosionFx[];
+    pushes: CombatPushFx[];
+    floats: CombatFloatFx[];
+    killedCoords: Coord[];
+  }) => void;
   clientToGridCoord: (clientX: number, clientY: number, isTouch: boolean) => Coord | null;
 }
 
 interface BattlefieldCanvasProps {
+  run: RunState;
+  wavePhase: WavePhase;
   board: Board;
   terrain: TerrainGrid;
   core: CoreState;
+  predictedPaths: Coord[][];
+  spawnQueue: QueuedSpawn[];
   hoverCoord: Coord | null;
-  activeTile: HandTile | null;
-  previewEval: ClearPreviewEvaluation | null;
-  threatCoords: Coord[];
-  strikeCoords: Coord[];
+  dragCandidate: DragCandidate | null;
+  selectedBoardCoord: Coord | null;
+  inspectedCoord?: Coord | null;
   bombTargeting: boolean;
   bombHover: Coord | null;
-  swapMode: boolean;
-  swapSource: Coord | null;
-  hasWallAnchor: boolean;
-  hasSolarEcho: boolean;
-  hasCrossBomb: boolean;
-  purgeCounter: number;
-  pulseRange: number;
-  blightDanger: boolean;
-  isDraggingTile: boolean;
+  battleSpeed?: 1 | 2;
   language: Language;
   onCellClick: (r: number, c: number) => void;
-  onPlaceWithDirection?: (tileUid: string, r: number, c: number, dir?: Direction) => void;
-  onRotateTileTo?: (tileUid: string, dir: Direction) => void;
+  onBoardUnitDragStart: (coord: Coord, clientX: number, clientY: number, isTouch: boolean) => void;
   onBoardPointerMove: (r: number, c: number) => void;
   onBoardPointerLeave: () => void;
 }
 
-interface CanvasParticle {
+interface ActiveBeam extends CombatBeamFx {
+  createdAt: number;
+  durationMs: number;
+}
+
+interface ActiveExplosion extends CombatExplosionFx {
+  createdAt: number;
+  durationMs: number;
+  delayMs: number;
+  particlesSpawned: boolean;
+}
+
+interface ActiveFloat extends CombatFloatFx {
+  createdAt: number;
+  durationMs: number;
+}
+
+interface ActivePush extends CombatPushFx {
+  createdAt: number;
+  durationMs: number;
+}
+
+interface ActiveUnitPulse {
+  createdAt: number;
+  durationMs: number;
+  dx: number;
+  dy: number;
+  color: string;
+}
+
+interface Particle {
   x: number;
   y: number;
   vx: number;
   vy: number;
-  radius: number;
+  r: number;
   color: string;
-  alpha: number;
   life: number;
   maxLife: number;
-  gravity: number;
-}
-
-interface ScorchDecal {
-  r: number;
-  c: number;
-  createdAt: number;
-  durationMs: number;
-}
-
-interface CanvasFloatText {
-  x: number;
-  y: number;
-  text: string;
-  subText?: string;
-  color: string;
-  createdAt: number;
-  durationMs: number;
-  small?: boolean;
-}
-
-type AnimMachinePhase = 'IDLE' | 'ACTION' | 'SETTLE' | 'SPREAD';
-
-interface ActiveSequence {
-  kind: 'combat' | 'spread';
-  startTime: number;
-  actionMs: number;
-  settleMs: number;
-  spreadMs: number;
-  payload?: CombatAnimPayload;
-  spreadPreBoard?: Board;
-  spreadPostBoard?: Board;
-  spreadSummary?: TurnEndSummary;
-  spreadSources: Array<{ from: Coord; to: Coord }>;
-  particlesSpawned: boolean;
-  spreadParticlesSpawned: boolean;
-  // One-shot visual cues for the Ram Titan push / wall-crush split animation
-  crushFxTriggered: boolean;
-  pushDustTriggered: boolean;
-  crushNumbersSpawned: boolean;
-}
-
-interface SwipeAimState {
-  pointerId: number;
-  startX: number;
-  startY: number;
-  curX: number;
-  curY: number;
-  startCoord: Coord | null;
-  activeDir: Direction | null;
-  didSwipe: boolean;
-  isTouch: boolean;
+  drag?: number;
 }
 
 interface BoardGeometry {
@@ -161,226 +130,18 @@ const DIR_ANGLES: Record<Direction, number> = {
   left: Math.PI,
 };
 
-const DIR_DELTAS: Record<Direction, { dr: number; dc: number }> = {
-  up: { dr: -1, dc: 0 },
-  right: { dr: 0, dc: 1 },
-  down: { dr: 1, dc: 0 },
-  left: { dr: 0, dc: -1 },
-};
-
-const ALL_8_DIRS = [
-  { dr: -1, dc: 0 },
-  { dr: -1, dc: 1 },
-  { dr: 0, dc: 1 },
-  { dr: 1, dc: 1 },
-  { dr: 1, dc: 0 },
-  { dr: 1, dc: -1 },
-  { dr: 0, dc: -1 },
-  { dr: -1, dc: -1 },
-];
-
-const ORTHO_DIRS = [
-  { dr: -1, dc: 0 },
-  { dr: 0, dc: 1 },
-  { dr: 1, dc: 0 },
-  { dr: 0, dc: -1 },
-];
-
-function inBounds(r: number, c: number): boolean {
-  return r >= 0 && r < GRID_SIZE && c >= 0 && c < GRID_SIZE;
-}
-
-function easeOutCubic(t: number): number {
-  const cl = Math.max(0, Math.min(1, t));
-  return 1 - Math.pow(1 - cl, 3);
-}
-
-function clamp01(t: number): number {
-  return Math.max(0, Math.min(1, t));
-}
-
-function easeInOutCubic(t: number): number {
-  const cl = Math.max(0, Math.min(1, t));
-  return cl < 0.5 ? 4 * cl * cl * cl : 1 - Math.pow(-2 * cl + 2, 3) / 2;
-}
-
-function easeOutBack(t: number): number {
-  const cl = Math.max(0, Math.min(1, t));
-  const c1 = 1.70158;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(cl - 1, 3) + c1 * Math.pow(cl - 1, 2);
-}
-
-// Deterministic per-cell pseudo random (stable across frames)
-function hashRand(r: number, c: number, salt = 0): number {
-  const v = Math.sin(r * 127.1 + c * 311.7 + salt * 74.7) * 43758.5453;
-  return v - Math.floor(v);
-}
-
-// Ram Titan hydraulic thrust curve for a clean PUSH: pull back -> lunge -> hold -> retract
-function ramPushThrust(t: number): number {
-  if (t < 0.14) return -0.4 * easeOutCubic(t / 0.14);
-  if (t < 0.4) return -0.4 + 1.4 * easeOutCubic((t - 0.14) / 0.26);
-  if (t < 0.72) return 1;
-  return 1 - easeInOutCubic((t - 0.72) / 0.28);
-}
-
-// Ram Titan thrust curve for a blocked WALL CRUSH: lunge -> impact recoil -> settle
-function ramCrushThrust(t: number): number {
-  if (t < 0.3) return easeOutCubic(t / 0.3);
-  if (t < 0.42) return 1;
-  if (t < 0.58) return 1 - 0.45 * Math.sin(((t - 0.42) / 0.16) * Math.PI);
-  if (t < 0.82) return 0.55 + 0.06 * Math.sin(t * 42);
-  return 0.55 * (1 - easeInOutCubic((t - 0.82) / 0.18));
-}
-
-function getCellCenter(geom: BoardGeometry, r: number, c: number): { x: number; y: number } {
+function getCellCenter(geom: BoardGeometry, r: number, c: number) {
   return {
     x: geom.pad + (c + 0.5) * geom.cellSize,
     y: geom.pad + (r + 0.5) * geom.cellSize,
   };
 }
 
-function getCellTopLeft(geom: BoardGeometry, r: number, c: number): { x: number; y: number } {
+function getCellTopLeft(geom: BoardGeometry, r: number, c: number) {
   return {
     x: geom.pad + c * geom.cellSize,
     y: geom.pad + r * geom.cellSize,
   };
-}
-
-export function computeFlankBeams(
-  board: Board,
-  r: number,
-  c: number,
-  hasWallAnchor: boolean
-): Array<{ from: Coord; to: Coord }> {
-  const beams: Array<{ from: Coord; to: Coord }> = [];
-  for (const d of ALL_8_DIRS) {
-    let nr = r + d.dr;
-    let nc = c + d.dc;
-    let trappedCount = 0;
-    while (inBounds(nr, nc)) {
-      const cell = board[nr][nc];
-      if (!cell) break;
-      if (cell.faction === 'blight') {
-        trappedCount += 1;
-        nr += d.dr;
-        nc += d.dc;
-        continue;
-      }
-      if (trappedCount > 0) {
-        beams.push({ from: { r, c }, to: { r: nr, c: nc } });
-      }
-      break;
-    }
-    if (hasWallAnchor && !inBounds(nr, nc) && trappedCount > 0) {
-      beams.push({
-        from: { r, c },
-        to: { r: nr - d.dr * 0.45, c: nc - d.dc * 0.45 },
-      });
-    }
-  }
-  return beams;
-}
-
-export function computeRamStep(
-  board: Board,
-  r: number,
-  c: number,
-  direction: Direction,
-  hasSolarEcho: boolean,
-  core?: { r: number; c: number }
-): RamVisualStep {
-  const delta = DIR_DELTAS[direction];
-  const reach = hasSolarEcho ? 5 : 3;
-  let firstHitIdx = -1;
-  for (let step = 1; step <= reach; step += 1) {
-    const nr = r + delta.dr * step;
-    const nc = c + delta.dc * step;
-    if (!inBounds(nr, nc)) break;
-    if (board[nr][nc] !== null) {
-      firstHitIdx = step;
-      break;
-    }
-  }
-  if (firstHitIdx === -1) {
-    return { pushed: [], crushPoints: [], hasCrush: false };
-  }
-  const chain: Coord[] = [];
-  let step = firstHitIdx;
-  while (chain.length < 3) {
-    const nr = r + delta.dr * step;
-    const nc = c + delta.dc * step;
-    if (!inBounds(nr, nc) || board[nr][nc] === null) break;
-    chain.push({ r: nr, c: nc });
-    step += 1;
-  }
-  const endR = r + delta.dr * step;
-  const endC = c + delta.dc * step;
-  const canSlide =
-    inBounds(endR, endC) &&
-    board[endR][endC] === null &&
-    !(core ? endR === core.r && endC === core.c : endR === 3 && endC === 3);
-  if (canSlide) {
-    return {
-      pushed: chain
-        .map((pt) => {
-          const cell = board[pt.r][pt.c];
-          if (!cell) return null;
-          return {
-            from: pt,
-            to: { r: pt.r + delta.dr, c: pt.c + delta.dc },
-            cell,
-          };
-        })
-        .filter((x): x is { from: Coord; to: Coord; cell: Cell } => x !== null),
-      crushPoints: [],
-      hasCrush: false,
-    };
-  }
-  const crushPoints = [...chain];
-  if (inBounds(endR, endC) && board[endR][endC] !== null) {
-    crushPoints.push({ r: endR, c: endC });
-  }
-  return {
-    pushed: [],
-    crushPoints,
-    hasCrush: true,
-  };
-}
-
-function findSpreadSources(preBoard: Board, infectedCoords: Coord[]): Array<{ from: Coord; to: Coord }> {
-  const sources: Array<{ from: Coord; to: Coord }> = [];
-  for (const pt of infectedCoords) {
-    let found: Coord | null = null;
-    for (const d of ORTHO_DIRS) {
-      const nr = pt.r + d.dr;
-      const nc = pt.c + d.dc;
-      if (inBounds(nr, nc) && preBoard[nr][nc]?.faction === 'blight') {
-        found = { r: nr, c: nc };
-        if (preBoard[nr][nc]?.blightKind === 'hive') break;
-      }
-    }
-    if (!found) {
-      // Fallback nearest blight (for example after Plague Gale shift)
-      let bestDist = 999;
-      for (let rr = 0; rr < GRID_SIZE; rr += 1) {
-        for (let cc = 0; cc < GRID_SIZE; cc += 1) {
-          if (preBoard[rr][cc]?.faction === 'blight') {
-            const dist = Math.abs(rr - pt.r) + Math.abs(cc - pt.c);
-            if (dist < bestDist) {
-              bestDist = dist;
-              found = { r: rr, c: cc };
-            }
-          }
-        }
-      }
-    }
-    if (found) {
-      sources.push({ from: found, to: pt });
-    }
-  }
-  return sources;
 }
 
 function roundRectPath(
@@ -405,289 +166,1194 @@ function roundRectPath(
   ctx.closePath();
 }
 
-function getEnchantAccent(enchant?: TileEnchantment): string | null {
-  if (enchant === 'bomb') return '#FB7185';
-  if (enchant === 'gilded') return '#FACC15';
-  if (enchant === 'glass') return '#38BDF8';
-  if (enchant === 'prism') return '#C084FC';
-  return null;
-}
-
-// =========================================================================
-// LAYER 1: TACTICAL FORTIFICATION CHASSIS & EMBEDDED LANDMARKS
-// =========================================================================
-function drawLayer1Chassis(
+function drawChassis(
   ctx: CanvasRenderingContext2D,
   geom: BoardGeometry,
   terrain: TerrainGrid,
-  hasCrossBomb: boolean,
-  purgeCounter: number,
+  board: Board,
+  core: CoreState,
+  stage: number,
   timeSec: number
 ) {
   const { size, pad, boardPx, cellSize } = geom;
 
-  // Outer armored fortress bezel
-  ctx.fillStyle = '#0F151E';
+  // Dark carved canyon stone/alloy outer frame
+  const hullGrad = ctx.createLinearGradient(0, 0, 0, size);
+  hullGrad.addColorStop(0, '#141B26');
+  hullGrad.addColorStop(1, '#090D15');
+  ctx.fillStyle = hullGrad;
   roundRectPath(ctx, 0, 0, size, size, 16);
   ctx.fill();
 
-  ctx.strokeStyle = '#334155';
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.65)';
   ctx.lineWidth = 2;
   roundRectPath(ctx, 1, 1, size - 2, size - 2, 15);
   ctx.stroke();
 
-  // Corner defense rivets
-  const rivetOffset = Math.max(6, pad * 0.48);
-  const rivetCoords = [
-    [rivetOffset, rivetOffset],
-    [size - rivetOffset, rivetOffset],
-    [rivetOffset, size - rivetOffset],
-    [size - rivetOffset, size - rivetOffset],
-  ];
-  for (const [rx, ry] of rivetCoords) {
-    ctx.beginPath();
-    ctx.arc(rx, ry, 2.2, 0, Math.PI * 2);
-    ctx.fillStyle = '#475569';
-    ctx.fill();
+  // Clip continuous battlefield terrain inside rounded arena
+  ctx.save();
+  roundRectPath(ctx, pad - 4, pad - 4, boardPx + 8, boardPx + 8, 12);
+  ctx.clip();
+
+  const terrainBg = getTerrainBackdropCanvas();
+  if (terrainBg) {
+    ctx.drawImage(terrainBg, pad - 4, pad - 4, boardPx + 8, boardPx + 8);
+  } else {
+    const baseGrad = ctx.createRadialGradient(
+      size * 0.5,
+      size * 0.45,
+      boardPx * 0.08,
+      size * 0.5,
+      size * 0.5,
+      boardPx * 0.72
+    );
+    baseGrad.addColorStop(0, '#1C2826');
+    baseGrad.addColorStop(0.55, '#131B22');
+    baseGrad.addColorStop(1, '#0B1018');
+    ctx.fillStyle = baseGrad;
+    ctx.fillRect(pad - 4, pad - 4, boardPx + 8, boardPx + 8);
   }
 
-  // Inner tactical plate recessed tray
-  ctx.fillStyle = '#151B26';
-  roundRectPath(ctx, pad - 3, pad - 3, boardPx + 6, boardPx + 6, 10);
+  // Subtle stage-biome atmospheric tint (zero checkerboard!)
+  const biomeTint =
+    stage % 4 === 2
+      ? 'rgba(14, 38, 62, 0.26)'
+      : stage % 4 === 3
+      ? 'rgba(54, 22, 18, 0.24)'
+      : stage % 4 === 0
+      ? 'rgba(42, 18, 56, 0.26)'
+      : 'rgba(12, 22, 28, 0.16)';
+  ctx.fillStyle = biomeTint;
+  ctx.fillRect(pad - 4, pad - 4, boardPx + 8, boardPx + 8);
+
+  // Soft perimeter canyon cliff vignette shadow
+  const vig = ctx.createRadialGradient(
+    size * 0.5,
+    size * 0.5,
+    boardPx * 0.28,
+    size * 0.5,
+    size * 0.5,
+    boardPx * 0.68
+  );
+  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  vig.addColorStop(1, 'rgba(4, 7, 13, 0.62)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(pad - 4, pad - 4, boardPx + 8, boardPx + 8);
+
+  // Natural sunken earth & subtle cobblestone courtyard mound under the central Castle Keep
+  const corePt = getCellCenter(geom, core.r, core.c);
+  ctx.save();
+  ctx.translate(corePt.x, corePt.y);
+  const apronGrad = ctx.createRadialGradient(0, 0, cellSize * 0.14, 0, 0, cellSize * 0.84);
+  apronGrad.addColorStop(0, 'rgba(28, 30, 22, 0.72)');
+  apronGrad.addColorStop(0.58, 'rgba(34, 38, 28, 0.44)');
+  apronGrad.addColorStop(1, 'rgba(24, 28, 20, 0)');
+  ctx.fillStyle = apronGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, cellSize * 0.84, 0, Math.PI * 2);
   ctx.fill();
 
-  // Subtle floor grid tiles + embedded terrain landmarks (mult_x2, gold_vein)
+  ctx.strokeStyle = 'rgba(134, 130, 114, 0.22)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.ellipse(0, cellSize * 0.06, cellSize * 0.56, cellSize * 0.48, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Organic ground blending under rocks, rifts, and special terrain props
   for (let r = 0; r < GRID_SIZE; r += 1) {
     for (let c = 0; c < GRID_SIZE; c += 1) {
       const { x, y } = getCellTopLeft(geom, r, c);
-      const inset = 1.2;
-      const w = cellSize - inset * 2;
-      const h = cellSize - inset * 2;
-      const isAlt = (r + c) % 2 === 0;
-
-      // Machined steel slate tile surface
-      ctx.fillStyle = isAlt ? '#1D2432' : '#1A202D';
-      roundRectPath(ctx, x + inset, y + inset, w, h, 4);
-      ctx.fill();
-
-      // Subtle upper bevel highlight & lower shadow seam
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x + inset + 3, y + inset + 0.5);
-      ctx.lineTo(x + inset + w - 3, y + inset + 0.5);
-      ctx.stroke();
-
-      // Center micro crosshair dot
       const cx = x + cellSize / 2;
       const cy = y + cellSize / 2;
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
-      ctx.fillRect(cx - 1, cy - 1, 2, 2);
-
+      const cell = board[r]?.[c];
       const tType = terrain[r]?.[c];
-      if (tType === 'mult_x2') {
-        // Embedded glowing cyan arcane circuit inlaid flush into steel plate
-        const pulse = 0.65 + 0.35 * Math.sin(timeSec * 3.1 + r + c);
+
+      // Subtle earth scree under rocks & void craters under rifts
+      if (cell?.faction === 'rock') {
+        const scree = ctx.createRadialGradient(cx, cy, cellSize * 0.1, cx, cy, cellSize * 0.64);
+        scree.addColorStop(0, 'rgba(15, 23, 42, 0.72)');
+        scree.addColorStop(1, 'rgba(15, 23, 42, 0)');
+        ctx.fillStyle = scree;
+        ctx.beginPath();
+        ctx.arc(cx, cy, cellSize * 0.64, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (cell?.faction === 'rift') {
+        const crater = ctx.createRadialGradient(cx, cy, cellSize * 0.08, cx, cy, cellSize * 0.74);
+        crater.addColorStop(0, 'rgba(10, 8, 7, 0.72)');
+        crater.addColorStop(0.55, 'rgba(68, 28, 14, 0.24)');
+        crater.addColorStop(1, 'rgba(18, 14, 12, 0)');
+        ctx.fillStyle = crater;
+        ctx.beginPath();
+        ctx.arc(cx, cy, cellSize * 0.74, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (tType === 'power_pad') {
+        // Carved Stone Runic Power Dais embedded in earth
+        const pulse = 0.65 + 0.35 * Math.sin(timeSec * 3.4 + r + c);
         ctx.save();
         ctx.translate(cx, cy);
-        const rad = cellSize * 0.34;
+        const rad = cellSize * 0.37;
+        ctx.fillStyle = '#293241';
+        ctx.strokeStyle = '#090D14';
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.moveTo(0, -rad);
-        ctx.lineTo(rad, 0);
-        ctx.lineTo(0, rad);
-        ctx.lineTo(-rad, 0);
-        ctx.closePath();
-        ctx.fillStyle = `rgba(14, 165, 233, ${0.14 + pulse * 0.08})`;
+        ctx.arc(0, 0, rad, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = `rgba(56, 189, 248, ${0.55 + pulse * 0.3})`;
-        ctx.lineWidth = 1.6;
         ctx.stroke();
 
-        // Circuit corner leads
+        ctx.fillStyle = `rgba(14, 165, 233, ${0.22 + pulse * 0.14})`;
+        ctx.strokeStyle = `rgba(56, 189, 248, ${0.7 + pulse * 0.25})`;
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(-rad * 0.72, -rad * 0.72);
-        ctx.lineTo(-rad * 0.42, -rad * 0.42);
-        ctx.moveTo(rad * 0.72, -rad * 0.72);
-        ctx.lineTo(rad * 0.42, -rad * 0.42);
-        ctx.moveTo(-rad * 0.72, rad * 0.72);
-        ctx.lineTo(-rad * 0.42, rad * 0.42);
-        ctx.moveTo(rad * 0.72, rad * 0.72);
-        ctx.lineTo(rad * 0.42, rad * 0.42);
-        ctx.strokeStyle = 'rgba(125, 211, 252, 0.45)';
-        ctx.lineWidth = 1.1;
+        ctx.arc(0, 0, rad * 0.72, 0, Math.PI * 2);
+        ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = '#BAE6FD';
-        ctx.font = `800 ${Math.max(10, Math.round(cellSize * 0.27))}px "JetBrains Mono", monospace`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('×2', 0, 1);
-        ctx.restore();
-      } else if (tType === 'gold_vein') {
-        // Embedded glowing molten gold ore veins etched into floor
-        const shimmer = 0.65 + 0.35 * Math.sin(timeSec * 2.7 + r * 1.4 + c);
-        ctx.save();
-        ctx.translate(cx, cy);
-        const s = cellSize * 0.38;
-        ctx.fillStyle = `rgba(245, 158, 11, ${0.12 + shimmer * 0.08})`;
-        ctx.beginPath();
-        ctx.arc(0, 0, s * 0.88, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Jagged crystal ore vein lines
-        ctx.strokeStyle = `rgba(251, 191, 36, ${0.65 + shimmer * 0.3})`;
-        ctx.lineWidth = 1.8;
+        // Inked glowing rune chevrons
+        ctx.strokeStyle = '#BAE6FD';
+        ctx.lineWidth = 2;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-s * 0.78, s * 0.38);
-        ctx.lineTo(-s * 0.25, -s * 0.14);
-        ctx.lineTo(s * 0.22, s * 0.16);
-        ctx.lineTo(s * 0.75, -s * 0.42);
-        ctx.moveTo(-s * 0.25, -s * 0.14);
-        ctx.lineTo(-s * 0.05, -s * 0.68);
-        ctx.stroke();
-
-        ctx.fillStyle = '#FDE68A';
-        ctx.font = `800 ${Math.max(9, Math.round(cellSize * 0.23))}px "JetBrains Mono", monospace`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('+2g', 0, s * 0.56);
+        for (const oy of [-rad * 0.12, rad * 0.16]) {
+          ctx.beginPath();
+          ctx.moveTo(-rad * 0.3, oy + rad * 0.14);
+          ctx.lineTo(0, oy - rad * 0.13);
+          ctx.lineTo(rad * 0.3, oy + rad * 0.14);
+          ctx.stroke();
+        }
         ctx.restore();
-      } else if (tType === 'repair') {
-        // Repair Pad: soft green service cross etched into the plate
-        const pulse = 0.6 + 0.4 * Math.sin(timeSec * 2.4 + r * 0.7 + c);
+      } else if (tType === 'gold_vein') {
+        // Inked Gold Crystal Ore Outcrop embedded in cracked earth
+        const shimmer = 0.6 + 0.4 * Math.sin(timeSec * 2.8 + r * 1.7 + c);
         ctx.save();
         ctx.translate(cx, cy);
-        const s = cellSize * 0.3;
-        ctx.fillStyle = `rgba(52, 211, 153, ${0.08 + pulse * 0.06})`;
+        const s = cellSize * 0.35;
+        const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, s * 1.2);
+        glow.addColorStop(0, `rgba(251, 191, 36, ${0.3 + shimmer * 0.14})`);
+        glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(0, 0, s * 1.05, 0, Math.PI * 2);
+        ctx.arc(0, 0, s * 1.2, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = `rgba(52, 211, 153, ${0.55 + pulse * 0.3})`;
-        ctx.lineWidth = 1.5;
+
+        // Inked dark earth crater base
+        ctx.fillStyle = '#29211B';
+        ctx.strokeStyle = '#090D14';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(0, s * 0.25, s * 0.76, s * 0.38, 0, 0, Math.PI * 2);
+        ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = `rgba(167, 243, 208, ${0.75 + pulse * 0.25})`;
-        const arm = s * 0.62;
-        const th = s * 0.22;
-        ctx.fillRect(-th / 2, -arm, th, arm * 2);
-        ctx.fillRect(-arm, -th / 2, arm * 2, th);
+
+        const shards = [
+          { dx: -s * 0.34, dy: s * 0.08, w: s * 0.28, h: s * 0.6, rot: -0.32, c1: '#F59E0B', c2: '#FEF08A' },
+          { dx: s * 0.34, dy: s * 0.1, w: s * 0.26, h: s * 0.54, rot: 0.35, c1: '#D97706', c2: '#FDE047' },
+          { dx: 0, dy: -s * 0.05, w: s * 0.34, h: s * 0.85, rot: 0.04, c1: '#FBBF24', c2: '#FEF9C3' },
+        ];
+        for (const sh of shards) {
+          ctx.save();
+          ctx.translate(sh.dx, sh.dy);
+          ctx.rotate(sh.rot);
+          ctx.beginPath();
+          ctx.moveTo(0, -sh.h * 0.62);
+          ctx.lineTo(sh.w * 0.55, -sh.h * 0.1);
+          ctx.lineTo(sh.w * 0.42, sh.h * 0.42);
+          ctx.lineTo(-sh.w * 0.42, sh.h * 0.42);
+          ctx.lineTo(-sh.w * 0.55, -sh.h * 0.1);
+          ctx.closePath();
+          ctx.fillStyle = sh.c1;
+          ctx.fill();
+          ctx.strokeStyle = '#1C1008';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(0, -sh.h * 0.56);
+          ctx.lineTo(sh.w * 0.32, -sh.h * 0.1);
+          ctx.lineTo(0, sh.h * 0.28);
+          ctx.closePath();
+          ctx.fillStyle = sh.c2;
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.restore();
+      } else if (tType === 'repair') {
+        // Inked Stone Field Med-Shrine Pad
+        const pulse = 0.6 + 0.4 * Math.sin(timeSec * 2.5 + r + c);
+        ctx.save();
+        ctx.translate(cx, cy);
+        const s = cellSize * 0.33;
+        ctx.fillStyle = '#1E293B';
+        ctx.strokeStyle = '#090D14';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 1.12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = `rgba(16, 185, 129, ${0.22 + pulse * 0.1})`;
+        ctx.strokeStyle = `rgba(52, 211, 153, ${0.7 + pulse * 0.25})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#6EE7B7';
+        ctx.strokeStyle = '#064E3B';
+        ctx.lineWidth = 1.2;
+        roundRectPath(ctx, -s * 0.17, -s * 0.54, s * 0.34, s * 1.08, 2);
+        ctx.fill();
+        ctx.stroke();
+        roundRectPath(ctx, -s * 0.54, -s * 0.17, s * 1.08, s * 0.34, 2);
+        ctx.fill();
+        ctx.stroke();
         ctx.restore();
       } else if (tType === 'barrier') {
-        // Barrier Tile: hex shield ward refusing blight infection
-        const pulse = 0.6 + 0.4 * Math.sin(timeSec * 2.9 + r + c * 1.3);
+        // Mire Slow Field: Viscous bubbling cryo-sludge pool
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 2.4 + r + c);
+        ctx.save();
+        ctx.translate(cx, cy);
+        const rad = cellSize * 0.38;
+        ctx.fillStyle = 'rgba(23, 37, 84, 0.7)';
+        ctx.strokeStyle = `rgba(56, 189, 248, ${0.5 + pulse * 0.25})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(-rad * 0.72, -rad * 0.18);
+        ctx.quadraticCurveTo(-rad * 0.88, -rad * 0.8, -rad * 0.15, -rad * 0.72);
+        ctx.quadraticCurveTo(rad * 0.65, -rad * 0.85, rad * 0.78, -rad * 0.2);
+        ctx.quadraticCurveTo(rad * 0.85, rad * 0.65, rad * 0.18, rad * 0.75);
+        ctx.quadraticCurveTo(-rad * 0.68, rad * 0.82, -rad * 0.72, -rad * 0.18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.35)';
+        ctx.beginPath();
+        ctx.ellipse(-rad * 0.15, -rad * 0.12, rad * 0.32, rad * 0.18, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        const b1 = 0.6 + 0.4 * Math.sin(timeSec * 4 + r);
+        const b2 = 0.6 + 0.4 * Math.cos(timeSec * 3.5 + c);
+        ctx.fillStyle = '#A5F3FC';
+        ctx.beginPath();
+        ctx.arc(rad * 0.25, rad * 0.18, rad * 0.11 * b1, 0, Math.PI * 2);
+        ctx.arc(-rad * 0.28, -rad * 0.24, rad * 0.09 * b2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (tType === 'volatile_barrel') {
+        // 3D Top-Down Pressurized Fuel Drum on cleared earth
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 5 + r + c);
         ctx.save();
         ctx.translate(cx, cy);
         const rad = cellSize * 0.3;
+
+        ctx.fillStyle = `rgba(234, 88, 12, ${0.22 + pulse * 0.14})`;
         ctx.beginPath();
-        for (let i = 0; i < 6; i += 1) {
-          const a = -Math.PI / 2 + (i * Math.PI) / 3;
-          const px = Math.cos(a) * rad;
-          const py = Math.sin(a) * rad;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-        ctx.fillStyle = `rgba(34, 211, 238, ${0.07 + pulse * 0.05})`;
+        ctx.arc(0, 0, rad * 1.24, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = `rgba(103, 232, 249, ${0.5 + pulse * 0.28})`;
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-        // Inner ward glyph
+
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.6)';
         ctx.beginPath();
-        ctx.moveTo(0, -rad * 0.5);
-        ctx.lineTo(0, rad * 0.5);
-        ctx.moveTo(-rad * 0.38, -rad * 0.14);
-        ctx.lineTo(rad * 0.38, -rad * 0.14);
-        ctx.strokeStyle = `rgba(165, 243, 252, ${0.55 + pulse * 0.25})`;
+        ctx.ellipse(2, rad * 0.22, rad * 0.82, rad * 0.72, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        const drumGrad = ctx.createLinearGradient(-rad, -rad, rad, rad);
+        drumGrad.addColorStop(0, '#EA580C');
+        drumGrad.addColorStop(0.5, '#C2410C');
+        drumGrad.addColorStop(1, '#7C2D12');
+        ctx.fillStyle = drumGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, rad * 0.78, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#FED7AA';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 2.6;
+        ctx.setLineDash([rad * 0.34, rad * 0.24]);
+        ctx.beginPath();
+        ctx.arc(0, 0, rad * 0.52, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = pulse > 0.5 ? '#FEF08A' : '#FB923C';
+        ctx.beginPath();
+        ctx.arc(0, 0, rad * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#431407';
         ctx.lineWidth = 1.2;
         ctx.stroke();
         ctx.restore();
-      }
+      } else if (tType === 'overclock_rune') {
+        // Spinning Purple Chrono-Turbine Seal etched on ground
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 3.2 + r + c);
+        ctx.save();
+        ctx.translate(cx, cy);
+        const rad = cellSize * 0.34;
 
-      // Orbital Strike center 3x3 readiness subtle laser bracket
-      if (hasCrossBomb && r >= 2 && r <= 4 && c >= 2 && c <= 4) {
-        const isArmed = purgeCounter % 3 === 2;
-        ctx.strokeStyle = isArmed
-          ? `rgba(251, 113, 133, ${0.42 + 0.22 * Math.sin(timeSec * 5)})`
-          : 'rgba(251, 113, 133, 0.14)';
-        ctx.lineWidth = isArmed ? 1.5 : 1;
-        ctx.strokeRect(x + 3, y + 3, cellSize - 6, cellSize - 6);
+        ctx.fillStyle = `rgba(168, 85, 247, ${0.2 + pulse * 0.1})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, rad, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.save();
+        ctx.rotate(timeSec * 1.1);
+        ctx.strokeStyle = `rgba(192, 132, 252, ${0.75 + pulse * 0.22})`;
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([rad * 0.42, rad * 0.26]);
+        ctx.beginPath();
+        ctx.arc(0, 0, rad * 0.88, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = '#F3E8FF';
+        for (let k = 0; k < 4; k += 1) {
+          const a = (k * Math.PI) / 2;
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * rad * 0.88, Math.sin(a) * rad * 0.88, 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        ctx.fillStyle = '#E9D5FF';
+        ctx.beginPath();
+        ctx.moveTo(rad * 0.12, -rad * 0.42);
+        ctx.lineTo(-rad * 0.28, rad * 0.04);
+        ctx.lineTo(0, rad * 0.04);
+        ctx.lineTo(-rad * 0.14, rad * 0.44);
+        ctx.lineTo(rad * 0.28, -rad * 0.04);
+        ctx.lineTo(0, -rad * 0.04);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
       }
     }
   }
+
+  ctx.restore();
+
+  // Inner canyon rim border highlight
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
+  ctx.lineWidth = 1.2;
+  roundRectPath(ctx, pad - 4, pad - 4, boardPx + 8, boardPx + 8, 12);
+  ctx.stroke();
 }
 
-// =========================================================================
-// ROCK OBSTACLES: impassable stage-skeleton boulders
-// =========================================================================
-function drawRockBoulder(
+function roadCoordHash(r: number, c: number, salt: number): number {
+  const x = Math.sin((r + 11.3) * 127.1 + (c + 7.7) * 311.7 + salt * 74.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+function getOrganicRoadCellOffset(
+  geom: BoardGeometry,
+  ri: number,
+  ci: number
+): { ox: number; oy: number } {
+  const amp = geom.cellSize * 0.19;
+  const waveX = Math.sin(ri * 1.45 + ci * 0.85) * 0.58 + (roadCoordHash(ri, ci, 1) - 0.5) * 0.84;
+  const waveY = Math.cos(ci * 1.38 - ri * 0.92) * 0.58 + (roadCoordHash(ri, ci, 2) - 0.5) * 0.84;
+  return { ox: waveX * amp, oy: waveY * amp };
+}
+
+function getOrganicRoadPoint(
+  geom: BoardGeometry,
+  r: number,
+  c: number,
+  isEndpoint: boolean
+): { x: number; y: number } {
+  const base = getCellCenter(geom, r, c);
+  if (isEndpoint) return base;
+  const r0 = Math.floor(r);
+  const c0 = Math.floor(c);
+  const fr = r - r0;
+  const fc = c - c0;
+  if (fr === 0 && fc === 0) {
+    const o = getOrganicRoadCellOffset(geom, r0, c0);
+    return { x: base.x + o.ox, y: base.y + o.oy };
+  }
+  const o00 = getOrganicRoadCellOffset(geom, r0, c0);
+  const o10 = getOrganicRoadCellOffset(geom, r0 + 1, c0);
+  const o01 = getOrganicRoadCellOffset(geom, r0, c0 + 1);
+  const o11 = getOrganicRoadCellOffset(geom, r0 + 1, c0 + 1);
+  const ox =
+    (o00.ox * (1 - fr) + o10.ox * fr) * (1 - fc) + (o01.ox * (1 - fr) + o11.ox * fr) * fc;
+  const oy =
+    (o00.oy * (1 - fr) + o10.oy * fr) * (1 - fc) + (o01.oy * (1 - fr) + o11.oy * fr) * fc;
+  return { x: base.x + ox, y: base.y + oy };
+}
+
+function evalCatmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
+function evalCatmullRomDeriv(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  return (
+    0.5 *
+    (-p0 +
+      p2 +
+      2 * (2 * p0 - 5 * p1 + 4 * p2 - p3) * t +
+      3 * (-p0 + 3 * p1 - 3 * p2 + p3) * t2)
+  );
+}
+
+function sampleWindingRoadPoints(
+  geom: BoardGeometry,
+  path: Coord[],
+  subdivisionsPerSegment = 10
+): { x: number; y: number; ang: number }[] {
+  const out: { x: number; y: number; ang: number }[] = [];
+  if (path.length < 2) return out;
+  const pts = path.map((pt, idx) =>
+    getOrganicRoadPoint(geom, pt.r, pt.c, idx === 0 || idx === path.length - 1)
+  );
+
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const startStep = i === 0 ? 0 : 1;
+    for (let s = startStep; s <= subdivisionsPerSegment; s += 1) {
+      const t = s / subdivisionsPerSegment;
+      const x = evalCatmullRom(p0.x, p1.x, p2.x, p3.x, t);
+      const y = evalCatmullRom(p0.y, p1.y, p2.y, p3.y, t);
+      const dx = evalCatmullRomDeriv(p0.x, p1.x, p2.x, p3.x, t);
+      const dy = evalCatmullRomDeriv(p0.y, p1.y, p2.y, p3.y, t);
+      const ang =
+        Math.hypot(dx, dy) > 0.001
+          ? Math.atan2(dy, dx)
+          : Math.atan2(p2.y - p1.y, p2.x - p1.x);
+      out.push({ x, y, ang });
+    }
+  }
+  return out;
+}
+
+function resamplePolylineBySpacing(
+  pts: { x: number; y: number; ang: number }[],
+  spacing: number
+): { x: number; y: number; ang: number; dist: number }[] {
+  if (pts.length === 0) return [];
+  const res: { x: number; y: number; ang: number; dist: number }[] = [
+    { x: pts[0].x, y: pts[0].y, ang: pts[0].ang, dist: 0 },
+  ];
+  let accum = 0;
+  let nextTarget = spacing;
+  for (let i = 1; i < pts.length; i += 1) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+    if (segLen < 0.001) continue;
+    while (accum + segLen >= nextTarget) {
+      const f = (nextTarget - accum) / segLen;
+      res.push({
+        x: a.x + (b.x - a.x) * f,
+        y: a.y + (b.y - a.y) * f,
+        ang: Math.atan2(b.y - a.y, b.x - a.x),
+        dist: nextTarget,
+      });
+      nextTarget += spacing;
+    }
+    accum += segLen;
+  }
+  return res;
+}
+
+function traceWindingRoadPath(
+  ctx: CanvasRenderingContext2D,
+  geom: BoardGeometry,
+  path: Coord[]
+) {
+  const pts = sampleWindingRoadPoints(geom, path, 9);
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i += 1) {
+    ctx.lineTo(pts[i].x, pts[i].y);
+  }
+}
+
+let cachedPaintedRoad: {
+  key: string;
+  canvas: HTMLCanvasElement;
+} | null = null;
+
+function getPaintedRoadLayer(geom: BoardGeometry, paths: Coord[][]): HTMLCanvasElement {
+  const sig = `buried_stone_fence_v4|${Math.round(geom.size)}|${paths
+    .map((p) => p.map((c) => `${c.r},${c.c}`).join(';'))
+    .join('/')}`;
+  if (cachedPaintedRoad && cachedPaintedRoad.key === sig) {
+    return cachedPaintedRoad.canvas;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(geom.size));
+  canvas.height = Math.max(1, Math.round(geom.size));
+  const rctx = canvas.getContext('2d');
+  if (!rctx || paths.length === 0) {
+    cachedPaintedRoad = { key: sig, canvas };
+    return canvas;
+  }
+
+  const cell = geom.cellSize;
+  rctx.save();
+  rctx.lineCap = 'round';
+  rctx.lineJoin = 'round';
+
+  const hash = (seed: number) => {
+    const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  // Layer 1: Soft translucent sunken earth path washes so terrain texture stays visible underneath
+  rctx.strokeStyle = 'rgba(16, 20, 14, 0.26)';
+  rctx.lineWidth = cell * 0.72;
+  for (const path of paths) {
+    if (path.length < 2) continue;
+    traceWindingRoadPath(rctx, geom, path);
+    rctx.stroke();
+  }
+
+  rctx.strokeStyle = 'rgba(34, 32, 23, 0.34)';
+  rctx.lineWidth = cell * 0.5;
+  for (const path of paths) {
+    if (path.length < 2) continue;
+    traceWindingRoadPath(rctx, geom, path);
+    rctx.stroke();
+  }
+
+  rctx.strokeStyle = 'rgba(54, 48, 35, 0.22)';
+  rctx.lineWidth = cell * 0.28;
+  for (const path of paths) {
+    if (path.length < 2) continue;
+    traceWindingRoadPath(rctx, geom, path);
+    rctx.stroke();
+  }
+
+  // Helper to paint a weathered flat stone partially embedded in soil
+  const drawEmbeddedStone = (
+    cx: number,
+    cy: number,
+    w: number,
+    h: number,
+    ang: number,
+    seed: number
+  ) => {
+    const palette = [
+      'rgba(66, 67, 58, 0.8)',
+      'rgba(56, 59, 53, 0.82)',
+      'rgba(74, 70, 59, 0.76)',
+      'rgba(50, 54, 49, 0.82)',
+      'rgba(62, 61, 52, 0.78)',
+    ];
+    const baseFill = palette[Math.floor(hash(seed + 1) * palette.length)];
+
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const j = (k: number, scale: number) => (hash(seed + k) - 0.5) * scale;
+    const poly = [
+      { x: -hw * (0.7 + j(2, 0.26)), y: -hh * (0.85 + j(3, 0.22)) },
+      { x: hw * (0.12 + j(4, 0.22)), y: -hh * (0.95 + j(5, 0.2)) },
+      { x: hw * (0.84 + j(6, 0.22)), y: -hh * (0.7 + j(7, 0.26)) },
+      { x: hw * (0.92 + j(8, 0.2)), y: hh * (0.65 + j(9, 0.28)) },
+      { x: -hw * (0.06 + j(10, 0.24)), y: hh * (0.92 + j(11, 0.2)) },
+      { x: -hw * (0.86 + j(12, 0.22)), y: hh * (0.7 + j(13, 0.24)) },
+    ];
+
+    rctx.save();
+    rctx.translate(cx, cy);
+    rctx.rotate(ang);
+
+    // Damp soil sink depression rim around the buried stone edge
+    rctx.beginPath();
+    poly.forEach((p, idx) =>
+      idx === 0 ? rctx.moveTo(p.x * 1.1, p.y * 1.1) : rctx.lineTo(p.x * 1.1, p.y * 1.1)
+    );
+    rctx.closePath();
+    rctx.fillStyle = 'rgba(18, 19, 14, 0.34)';
+    rctx.fill();
+
+    // Stone exposed top surface
+    rctx.beginPath();
+    poly.forEach((p, idx) => (idx === 0 ? rctx.moveTo(p.x, p.y) : rctx.lineTo(p.x, p.y)));
+    rctx.closePath();
+    rctx.fillStyle = baseFill;
+    rctx.fill();
+
+    // Subtle mossy / dusty weathering spot on stone face
+    if (hash(seed + 21) > 0.32) {
+      rctx.fillStyle =
+        hash(seed + 22) > 0.5 ? 'rgba(188, 184, 166, 0.08)' : 'rgba(22, 24, 18, 0.18)';
+      rctx.beginPath();
+      rctx.ellipse(
+        j(23, hw * 0.55),
+        j(24, hh * 0.45),
+        w * (0.16 + hash(seed + 25) * 0.14),
+        h * (0.11 + hash(seed + 26) * 0.12),
+        j(27, 1.2),
+        0,
+        Math.PI * 2
+      );
+      rctx.fill();
+    }
+
+    // Muted top-left sunlit rim (soft, never stark)
+    rctx.strokeStyle = 'rgba(198, 194, 178, 0.11)';
+    rctx.lineWidth = 0.9;
+    rctx.beginPath();
+    rctx.moveTo(poly[5].x * 0.85, poly[5].y * 0.85);
+    rctx.lineTo(poly[0].x * 0.85, poly[0].y * 0.85);
+    rctx.lineTo(poly[1].x * 0.85, poly[1].y * 0.85);
+    rctx.stroke();
+
+    // Soft shaded soil-seam contour along lower-right exposed rim (avoids sticker look)
+    rctx.strokeStyle = 'rgba(12, 14, 11, 0.42)';
+    rctx.lineWidth = 1.05;
+    rctx.beginPath();
+    rctx.moveTo(poly[2].x, poly[2].y);
+    rctx.lineTo(poly[3].x, poly[3].y);
+    rctx.lineTo(poly[4].x, poly[4].y);
+    rctx.lineTo(poly[5].x, poly[5].y);
+    rctx.stroke();
+
+    // Faint hairline stone fracture
+    if (hash(seed + 31) > 0.72) {
+      rctx.strokeStyle = 'rgba(16, 18, 14, 0.34)';
+      rctx.lineWidth = 0.75;
+      rctx.beginPath();
+      rctx.moveTo(-hw * 0.4, j(32, hh * 0.5));
+      rctx.lineTo(j(33, hw * 0.25), j(34, hh * 0.3));
+      rctx.lineTo(hw * 0.38, j(35, hh * 0.5));
+      rctx.stroke();
+    }
+
+    rctx.restore();
+  };
+
+  // Layer 2: Half-buried stepping flagstones with organic soil spacing
+  const placedSlabs: { x: number; y: number }[] = [];
+  const stepSpacing = Math.max(9, cell * 0.25);
+
+  paths.forEach((path, pIdx) => {
+    if (path.length < 2) return;
+    const dense = sampleWindingRoadPoints(geom, path, 12);
+    const spaced = resamplePolylineBySpacing(dense, stepSpacing);
+
+    spaced.forEach((pt, idx) => {
+      const seed = pIdx * 1307 + idx * 41;
+      const nx = -Math.sin(pt.ang);
+      const ny = Math.cos(pt.ang);
+
+      // Leave occasional natural bare dirt patches (~18%) so stones feel scattered in earth
+      if (hash(seed + 2) < 0.16) return;
+
+      const isSingleCenterStone = idx % 2 === 0 || hash(seed + 3) > 0.58;
+      if (isSingleCenterStone) {
+        const lateral = (hash(seed + 4) - 0.5) * cell * 0.16;
+        const cx = pt.x + nx * lateral;
+        const cy = pt.y + ny * lateral;
+        const tooClose = placedSlabs.some(
+          (s) => Math.hypot(s.x - cx, s.y - cy) < cell * 0.19
+        );
+        if (!tooClose) {
+          placedSlabs.push({ x: cx, y: cy });
+          drawEmbeddedStone(
+            cx,
+            cy,
+            cell * (0.21 + hash(seed + 5) * 0.08),
+            cell * (0.25 + hash(seed + 6) * 0.09),
+            pt.ang + (hash(seed + 7) - 0.5) * 0.45,
+            seed + 100
+          );
+        }
+      } else {
+        for (const side of [-1, 1]) {
+          if (hash(seed + side * 9) < 0.24) continue;
+          const lateral =
+            side * cell * (0.115 + hash(seed + side * 11) * 0.05) +
+            (hash(seed + side * 13) - 0.5) * cell * 0.03;
+          const tangentShift = (hash(seed + side * 17) - 0.5) * cell * 0.09;
+          const cx = pt.x + nx * lateral + Math.cos(pt.ang) * tangentShift;
+          const cy = pt.y + ny * lateral + Math.sin(pt.ang) * tangentShift;
+          const tooClose = placedSlabs.some(
+            (s) => Math.hypot(s.x - cx, s.y - cy) < cell * 0.17
+          );
+          if (!tooClose) {
+            placedSlabs.push({ x: cx, y: cy });
+            drawEmbeddedStone(
+              cx,
+              cy,
+              cell * (0.18 + hash(seed + side * 19) * 0.07),
+              cell * (0.17 + hash(seed + side * 23) * 0.07),
+              pt.ang + (hash(seed + side * 29) - 0.5) * 0.55,
+              seed + side * 200
+            );
+          }
+        }
+      }
+    });
+  });
+
+  // Layer 3: Soil & creeping moss painted OVER stone borders so every slab looks half-buried in dirt
+  paths.forEach((path, pIdx) => {
+    if (path.length < 2) return;
+    const dense = sampleWindingRoadPoints(geom, path, 10);
+    const spaced = resamplePolylineBySpacing(dense, Math.max(8, cell * 0.2));
+
+    spaced.forEach((pt, idx) => {
+      const seed = pIdx * 1993 + idx * 53;
+      const nx = -Math.sin(pt.ang);
+      const ny = Math.cos(pt.ang);
+
+      // Soil dust smudges encroaching across stone edges
+      if (hash(seed + 5) > 0.28) {
+        const off = (hash(seed + 6) - 0.5) * cell * 0.36;
+        const sx = pt.x + nx * off;
+        const sy = pt.y + ny * off;
+        rctx.fillStyle =
+          hash(seed + 7) > 0.5 ? 'rgba(32, 30, 21, 0.44)' : 'rgba(46, 42, 30, 0.32)';
+        rctx.beginPath();
+        rctx.ellipse(
+          sx,
+          sy,
+          cell * (0.09 + hash(seed + 8) * 0.09),
+          cell * (0.06 + hash(seed + 9) * 0.06),
+          pt.ang + (hash(seed + 10) - 0.5) * 1.1,
+          0,
+          Math.PI * 2
+        );
+        rctx.fill();
+      }
+
+      // Moss & turf creeping inward over the edges of buried stones
+      for (const side of [-1, 1]) {
+        if (hash(seed + side * 31) > 0.35) {
+          const edgeDist = cell * (0.16 + hash(seed + side * 37) * 0.14);
+          const mx = pt.x + nx * side * edgeDist;
+          const my = pt.y + ny * side * edgeDist;
+          rctx.fillStyle =
+            hash(seed + side * 41) > 0.45
+              ? 'rgba(56, 74, 34, 0.42)'
+              : 'rgba(40, 52, 26, 0.44)';
+          rctx.beginPath();
+          rctx.ellipse(
+            mx,
+            my,
+            cell * (0.065 + hash(seed + side * 43) * 0.06),
+            cell * (0.045 + hash(seed + side * 47) * 0.04),
+            pt.ang + (hash(seed + side * 53) - 0.5) * 1.2,
+            0,
+            Math.PI * 2
+          );
+          rctx.fill();
+        }
+      }
+    });
+  });
+
+  // Layer 4: Sparse weathered / broken wooden frontier fences along open roadside shoulders
+  const allRoadPts: { x: number; y: number }[] = [];
+  for (const path of paths) {
+    if (path.length < 2) continue;
+    const dense = sampleWindingRoadPoints(geom, path, 6);
+    for (const dp of dense) allRoadPts.push({ x: dp.x, y: dp.y });
+  }
+  const placedFenceAnchors: { x: number; y: number }[] = [];
+
+  const drawBrokenFenceSegment = (
+    fx: number,
+    fy: number,
+    ang: number,
+    side: number,
+    seed: number
+  ) => {
+    const segLen = cell * (0.36 + hash(seed + 1) * 0.12);
+    const halfLen = segLen * 0.5;
+    const postAngles = [
+      (hash(seed + 2) - 0.5) * 0.28,
+      (hash(seed + 3) - 0.5) * 0.36,
+      (hash(seed + 4) - 0.5) * 0.32,
+    ];
+    const hasMiddlePost = hash(seed + 5) > 0.35;
+    const postOffsets = hasMiddlePost ? [-halfLen, 0, halfLen] : [-halfLen * 0.88, halfLen * 0.88];
+    const railBroken = hash(seed + 6) > 0.42;
+    const missingSecondRail = hash(seed + 7) > 0.48;
+
+    rctx.save();
+    rctx.translate(fx, fy);
+    rctx.rotate(ang);
+
+    // Soft ground shadow beneath weathered fence
+    rctx.strokeStyle = 'rgba(10, 12, 8, 0.36)';
+    rctx.lineWidth = Math.max(2.5, cell * 0.06);
+    rctx.beginPath();
+    rctx.moveTo(-halfLen, side * cell * 0.025);
+    rctx.lineTo(halfLen, side * cell * 0.03);
+    rctx.stroke();
+
+    // Weathered top & bottom wooden rails (sometimes snapped or drooping at one end)
+    const drawPlank = (
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      plankColor: string
+    ) => {
+      rctx.strokeStyle = '#0D0B09';
+      rctx.lineWidth = Math.max(2.6, cell * 0.056);
+      rctx.beginPath();
+      rctx.moveTo(x0, y0);
+      rctx.lineTo(x1, y1);
+      rctx.stroke();
+
+      rctx.strokeStyle = plankColor;
+      rctx.lineWidth = Math.max(1.4, cell * 0.03);
+      rctx.beginPath();
+      rctx.moveTo(x0, y0);
+      rctx.lineTo(x1, y1);
+      rctx.stroke();
+    };
+
+    const yRail1 = -cell * 0.012;
+    const yRail2 = cell * 0.018;
+    if (railBroken) {
+      // Left plank intact to middle, right plank snapped & drooping
+      drawPlank(-halfLen, yRail1, 0, yRail1 + cell * 0.008, '#5C4936');
+      drawPlank(cell * 0.04, yRail1 + cell * 0.014, halfLen * 0.78, yRail1 + cell * 0.05, '#4A3A2B');
+    } else {
+      drawPlank(-halfLen, yRail1, halfLen, yRail1 + (hash(seed + 8) - 0.5) * cell * 0.02, '#5C4936');
+    }
+    if (!missingSecondRail) {
+      drawPlank(
+        -halfLen * 0.92,
+        yRail2,
+        halfLen * (railBroken ? 0.65 : 0.96),
+        yRail2 + (hash(seed + 9) - 0.5) * cell * 0.02,
+        '#473728'
+      );
+    }
+
+    // Crooked wooden fence posts + mossy tuft at base
+    postOffsets.forEach((px, idx) => {
+      const tilt = postAngles[idx % postAngles.length];
+      const pw = Math.max(3, cell * 0.072);
+      const ph = Math.max(5, cell * 0.13);
+      rctx.save();
+      rctx.translate(px, 0);
+      rctx.rotate(tilt);
+
+      // Post base moss dab
+      rctx.fillStyle = 'rgba(62, 82, 36, 0.45)';
+      rctx.beginPath();
+      rctx.arc(0, ph * 0.2, pw * 0.75, 0, Math.PI * 2);
+      rctx.fill();
+
+      rctx.fillStyle = idx % 2 === 0 ? '#68523C' : '#534130';
+      rctx.strokeStyle = '#0D0B09';
+      rctx.lineWidth = 1.25;
+      roundRectPath(rctx, -pw * 0.5, -ph * 0.55, pw, ph, 1.5);
+      rctx.fill();
+      rctx.stroke();
+
+      // Lighter weathered top wood grain highlight
+      rctx.fillStyle = 'rgba(214, 198, 174, 0.22)';
+      rctx.beginPath();
+      rctx.arc(-pw * 0.1, -ph * 0.38, pw * 0.24, 0, Math.PI * 2);
+      rctx.fill();
+
+      rctx.restore();
+    });
+
+    rctx.restore();
+  };
+
+  paths.forEach((path, pIdx) => {
+    if (path.length < 4) return;
+    const dense = sampleWindingRoadPoints(geom, path, 10);
+    const spaced = resamplePolylineBySpacing(dense, Math.max(12, cell * 0.32));
+
+    spaced.forEach((pt, idx) => {
+      // Keep well clear of start fissure and end bastion
+      if (idx < 3 || idx > spaced.length - 4) return;
+      const seed = pIdx * 2311 + idx * 79;
+      if (idx % 4 !== 1 || hash(seed + 11) < 0.42) return;
+
+      const side = hash(seed + 12) > 0.5 ? 1 : -1;
+      const nx = -Math.sin(pt.ang);
+      const ny = Math.cos(pt.ang);
+      const bankDist = cell * (0.31 + hash(seed + 13) * 0.04);
+      const fx = pt.x + nx * side * bankDist;
+      const fy = pt.y + ny * side * bankDist;
+
+      // Never overlap any road lane or another fence segment
+      const nearAnyRoad = allRoadPts.some(
+        (rp) => Math.hypot(rp.x - fx, rp.y - fy) < cell * 0.27
+      );
+      if (nearAnyRoad) return;
+      const nearOtherFence = placedFenceAnchors.some(
+        (fa) => Math.hypot(fa.x - fx, fa.y - fy) < cell * 0.55
+      );
+      if (nearOtherFence) return;
+
+      placedFenceAnchors.push({ x: fx, y: fy });
+      drawBrokenFenceSegment(fx, fy, pt.ang, side, seed);
+    });
+  });
+
+  rctx.restore();
+  cachedPaintedRoad = { key: sig, canvas };
+  return canvas;
+}
+
+function drawPredictedPaths(
+  ctx: CanvasRenderingContext2D,
+  geom: BoardGeometry,
+  paths: Coord[][],
+  _timeSec: number,
+  _core: CoreState
+) {
+  if (paths.length === 0) return;
+
+  // Draw pre-baked half-buried stone road & weathered roadside fences (zero lines on road)
+  const roadCanvas = getPaintedRoadLayer(geom, paths);
+  ctx.drawImage(roadCanvas, 0, 0, geom.size, geom.size);
+}
+
+function drawPredictedAirPaths(
+  ctx: CanvasRenderingContext2D,
+  geom: BoardGeometry,
+  paths: Coord[][],
+  timeSec: number
+) {
+  if (paths.length === 0) return;
+  ctx.save();
+
+  // Only subtle drifting cyan air-wisp motes gliding toward the bastion (zero lines drawn)
+  paths.forEach((path, pIdx) => {
+    if (path.length < 2) return;
+    const pts = sampleWindingRoadPoints(geom, path, 8);
+    if (pts.length >= 2) {
+      for (let m = 0; m < 4; m += 1) {
+        const u = ((timeSec * 0.28 + m / 4 + pIdx * 0.17) % 1) * (pts.length - 1);
+        const i0 = Math.floor(u);
+        const f = u - i0;
+        const a = pts[i0];
+        const b = pts[Math.min(pts.length - 1, i0 + 1)];
+        const mx = a.x + (b.x - a.x) * f;
+        const my = a.y + (b.y - a.y) * f;
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.55)';
+        ctx.beginPath();
+        ctx.arc(mx, my, Math.max(1.7, geom.cellSize * 0.038), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  });
+  ctx.restore();
+}
+
+function drawRock(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   cellSize: number,
-  timeSec: number,
   r: number,
   c: number
 ) {
-  const s = cellSize * 0.86;
+  const s = cellSize * 0.9;
   ctx.save();
   ctx.translate(cx, cy);
+  const wobble = Math.sin(r * 3.7 + c * 1.9);
 
-  // Ground shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  // Ground cast shadow
+  ctx.fillStyle = 'rgba(4, 7, 12, 0.65)';
   ctx.beginPath();
-  ctx.ellipse(0, cellSize * 0.22, s * 0.44, s * 0.16, 0, 0, Math.PI * 2);
+  ctx.ellipse(2.5, s * 0.15, s * 0.44, s * 0.35, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Faceted boulder body — irregular heptagon
-  const wobble = Math.sin(r * 3.7 + c * 1.9);
+  // Main hand-painted inked cliff boulder
   ctx.beginPath();
-  const facets = 7;
-  for (let i = 0; i < facets; i += 1) {
-    const a = (i / facets) * Math.PI * 2 + wobble * 0.3;
-    const rad = s * (0.36 + 0.08 * Math.sin(i * 2.3 + wobble));
+  for (let i = 0; i < 9; i += 1) {
+    const a = (i / 9) * Math.PI * 2 + wobble * 0.35;
+    const rad = s * (0.37 + 0.07 * Math.sin(i * 2.5 + wobble));
     const px = Math.cos(a) * rad;
     const py = Math.sin(a) * rad * 0.92;
     if (i === 0) ctx.moveTo(px, py);
     else ctx.lineTo(px, py);
   }
   ctx.closePath();
-  const grad = ctx.createLinearGradient(0, -s * 0.4, 0, s * 0.4);
-  grad.addColorStop(0, '#3E4757');
-  grad.addColorStop(0.55, '#2B3241');
-  grad.addColorStop(1, '#1B212C');
+  const grad = ctx.createLinearGradient(-s * 0.36, -s * 0.38, s * 0.36, s * 0.36);
+  grad.addColorStop(0, '#57534E');
+  grad.addColorStop(0.55, '#292524');
+  grad.addColorStop(1, '#141314');
   ctx.fillStyle = grad;
   ctx.fill();
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
+  ctx.strokeStyle = '#090D14';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  // Secondary overlapping lower-right stone lobe
+  ctx.beginPath();
+  ctx.ellipse(s * 0.14, s * 0.13, s * 0.2, s * 0.15, wobble * 0.4, 0, Math.PI * 2);
+  ctx.fillStyle = '#262426';
+  ctx.fill();
+  ctx.strokeStyle = '#090D14';
   ctx.lineWidth = 1.6;
   ctx.stroke();
 
-  // Crack veins
-  ctx.strokeStyle = 'rgba(15, 20, 28, 0.85)';
-  ctx.lineWidth = 1.2;
+  // Upper illuminated basalt ridge facet + mossy lichen tufts matching terrain
   ctx.beginPath();
-  ctx.moveTo(-s * 0.22, -s * 0.18);
-  ctx.lineTo(-s * 0.05, -s * 0.02);
-  ctx.lineTo(-s * 0.16, s * 0.14);
-  ctx.moveTo(s * 0.1, -s * 0.24);
-  ctx.lineTo(s * 0.18, -s * 0.06);
-  ctx.lineTo(s * 0.3, s * 0.04);
+  ctx.moveTo(-s * 0.2, -s * 0.22);
+  ctx.lineTo(s * 0.14, -s * 0.27);
+  ctx.lineTo(s * 0.22, -s * 0.03);
+  ctx.lineTo(-s * 0.05, s * 0.09);
+  ctx.lineTo(-s * 0.25, -s * 0.04);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(120, 113, 108, 0.34)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(214, 211, 209, 0.28)';
+  ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Cold top highlight
-  ctx.strokeStyle = `rgba(203, 213, 225, ${0.18 + 0.06 * Math.sin(timeSec * 1.4 + r + c)})`;
-  ctx.lineWidth = 1.4;
+  // Olive-moss tuft patch on top shoulder
+  ctx.fillStyle = 'rgba(77, 124, 15, 0.62)';
   ctx.beginPath();
-  ctx.moveTo(-s * 0.26, -s * 0.2);
-  ctx.quadraticCurveTo(0, -s * 0.38, s * 0.24, -s * 0.16);
-  ctx.stroke();
+  ctx.ellipse(-s * 0.1, -s * 0.18, s * 0.14, s * 0.075, -0.35, 0, Math.PI * 2);
+  ctx.fill();
+
   ctx.restore();
 }
 
-// =========================================================================
-// CORE BEACON: the defendable objective fixed at board center
-// =========================================================================
+function drawRift(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  cellSize: number,
+  pendingCount: number,
+  timeSec: number
+) {
+  const s = cellSize * 0.94;
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  const pulse = 0.5 + 0.5 * Math.sin(timeSec * 3.1 + cx * 0.05);
+
+  // Outer disturbed dirt & shattered earth crust around the subterranean fissure
+  const soilGrad = ctx.createRadialGradient(0, s * 0.04, s * 0.1, 0, s * 0.04, s * 0.58);
+  soilGrad.addColorStop(0, 'rgba(14, 11, 9, 0.72)');
+  soilGrad.addColorStop(0.65, 'rgba(38, 30, 22, 0.45)');
+  soilGrad.addColorStop(1, 'rgba(20, 18, 14, 0)');
+  ctx.fillStyle = soilGrad;
+  ctx.beginPath();
+  ctx.arc(0, s * 0.04, s * 0.58, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Radiating jagged earth fracture lines splitting away from the chasm
+  ctx.strokeStyle = '#090807';
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  const crackAngles = [-2.6, -1.75, -0.65, 0.45, 1.55, 2.45];
+  for (let i = 0; i < crackAngles.length; i += 1) {
+    const a = crackAngles[i];
+    const midR = s * (0.28 + (i % 2) * 0.05);
+    const endR = s * (0.44 + ((i + 1) % 2) * 0.06);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * s * 0.14, Math.sin(a) * s * 0.12);
+    ctx.lineTo(Math.cos(a + 0.14) * midR, Math.sin(a + 0.14) * midR * 0.85);
+    ctx.lineTo(Math.cos(a - 0.06) * endR, Math.sin(a - 0.06) * endR * 0.85);
+    ctx.stroke();
+  }
+
+  // Upturned fractured rock slabs pushed up along upper and lower lips of the ground fissure
+  const rockChunks = [
+    { x: -s * 0.25, y: -s * 0.14, rx: s * 0.14, ry: s * 0.08, rot: -0.45, fill: '#3B3730' },
+    { x: s * 0.04, y: -s * 0.2, rx: s * 0.17, ry: s * 0.085, rot: 0.15, fill: '#474238' },
+    { x: s * 0.27, y: -s * 0.1, rx: s * 0.13, ry: s * 0.075, rot: 0.55, fill: '#322E28' },
+    { x: -s * 0.22, y: s * 0.18, rx: s * 0.15, ry: s * 0.08, rot: 0.35, fill: '#2D2A24' },
+    { x: s * 0.14, y: s * 0.2, rx: s * 0.16, ry: s * 0.085, rot: -0.25, fill: '#3E3931' },
+  ];
+  for (const rc of rockChunks) {
+    ctx.save();
+    ctx.translate(rc.x, rc.y);
+    ctx.rotate(rc.rot);
+    ctx.fillStyle = rc.fill;
+    ctx.strokeStyle = '#0A0908';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-rc.rx, 0);
+    ctx.lineTo(-rc.rx * 0.4, -rc.ry);
+    ctx.lineTo(rc.rx * 0.55, -rc.ry * 0.8);
+    ctx.lineTo(rc.rx, rc.ry * 0.3);
+    ctx.lineTo(rc.rx * 0.25, rc.ry);
+    ctx.lineTo(-rc.rx * 0.65, rc.ry * 0.7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Main jagged subterranean chasm opening (monsters crawl out from this dark pit)
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.38, -s * 0.03);
+  ctx.lineTo(-s * 0.24, -s * 0.15);
+  ctx.lineTo(-s * 0.06, -s * 0.11);
+  ctx.lineTo(s * 0.1, -s * 0.18);
+  ctx.lineTo(s * 0.28, -s * 0.09);
+  ctx.lineTo(s * 0.39, s * 0.04);
+  ctx.lineTo(s * 0.24, s * 0.15);
+  ctx.lineTo(s * 0.05, s * 0.19);
+  ctx.lineTo(-s * 0.14, s * 0.13);
+  ctx.lineTo(-s * 0.29, s * 0.16);
+  ctx.closePath();
+  ctx.fillStyle = '#060505';
+  ctx.fill();
+  ctx.strokeStyle = '#181410';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  // Deep subterranean ember / abyssal warmth inside the dark pit
+  const pitGlow = ctx.createRadialGradient(0, s * 0.02, 1, 0, s * 0.02, s * 0.32);
+  pitGlow.addColorStop(0, `rgba(217, 70, 26, ${0.24 + pulse * 0.16})`);
+  pitGlow.addColorStop(0.55, `rgba(124, 45, 18, ${0.14 + pulse * 0.08})`);
+  pitGlow.addColorStop(1, 'rgba(6, 5, 5, 0)');
+  ctx.fillStyle = pitGlow;
+  ctx.fill();
+
+  // Subtle creeping shadow/dust wisps rising from underground when enemies remain queued
+  if (pendingCount > 0) {
+    for (let k = 0; k < 3; k += 1) {
+      const phase = (timeSec * 0.85 + k * 0.33) % 1;
+      const wx = Math.sin(k * 2.1 + timeSec * 1.4) * s * 0.14;
+      const wy = s * 0.06 - phase * s * 0.28;
+      ctx.fillStyle = `rgba(168, 162, 158, ${(1 - phase) * 0.28})`;
+      ctx.beginPath();
+      ctx.arc(wx, wy, s * (0.04 + phase * 0.045), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = '#090A0C';
+    ctx.lineWidth = 3.2;
+    ctx.font = `900 ${Math.max(10, Math.round(cellSize * 0.24))}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.strokeText(`${pendingCount}`, 0, 1);
+    ctx.fillStyle = '#FDBA74';
+    ctx.fillText(`${pendingCount}`, 0, 1);
+  }
+  ctx.restore();
+}
+
 function drawCoreBeacon(
   ctx: CanvasRenderingContext2D,
   geom: BoardGeometry,
@@ -695,1218 +1361,517 @@ function drawCoreBeacon(
   timeSec: number
 ) {
   const { x: cx, y: cy } = getCellCenter(geom, core.r, core.c);
-  const s = geom.cellSize * 0.9;
-  const critical = core.hp <= 3;
-  const pulse = 0.5 + 0.5 * Math.sin(timeSec * (critical ? 9 : 3.4));
+  const s = geom.cellSize * 0.94;
+  const critical = core.hp <= 6;
+  const pulse = 0.5 + 0.5 * Math.sin(timeSec * (critical ? 8 : 2.8));
 
   ctx.save();
   ctx.translate(cx, cy);
 
-  // Ambient ground glow
-  const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, s * 0.95);
+  // Subtle arcane-amber bastion beacon aura matching the caged core crystal
+  const glow = ctx.createRadialGradient(0, -s * 0.08, 2, 0, 0, s * 0.88);
   glow.addColorStop(
     0,
     critical
-      ? `rgba(244, 63, 94, ${0.3 + pulse * 0.2})`
-      : `rgba(34, 211, 238, ${0.18 + pulse * 0.12})`
+      ? `rgba(244, 63, 94, ${0.4 + pulse * 0.22})`
+      : `rgba(56, 189, 248, ${0.18 + pulse * 0.1})`
+  );
+  glow.addColorStop(
+    0.45,
+    critical ? 'rgba(244, 63, 94, 0.14)' : `rgba(245, 158, 11, ${0.08 + pulse * 0.05})`
   );
   glow.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = glow;
   ctx.beginPath();
-  ctx.arc(0, 0, s * 0.95, 0, Math.PI * 2);
+  ctx.arc(0, 0, s * 0.88, 0, Math.PI * 2);
   ctx.fill();
 
-  // Hex armor housing
+  // Grounded stone bastion shadow
+  ctx.fillStyle = 'rgba(6, 8, 10, 0.52)';
   ctx.beginPath();
-  for (let i = 0; i < 6; i += 1) {
-    const a = -Math.PI / 2 + (i * Math.PI) / 3;
-    const px = Math.cos(a) * s * 0.5;
-    const py = Math.sin(a) * s * 0.5;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
-  ctx.fillStyle = '#0B1220';
+  ctx.ellipse(2, s * 0.14, s * 0.5, s * 0.39, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = critical ? '#FB7185' : '#22D3EE';
-  ctx.lineWidth = 2;
-  ctx.stroke();
 
-  // Inner rotor housing
-  ctx.beginPath();
-  ctx.arc(0, 0, s * 0.26, 0, Math.PI * 2);
-  ctx.fillStyle = critical ? '#7F1D1D' : '#083344';
-  ctx.fill();
-  ctx.strokeStyle = critical ? '#FCA5A5' : '#67E8F9';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
+  const bastionSprite = getCutoutSpriteCanvas('core');
+  if (bastionSprite) {
+    ctx.drawImage(bastionSprite, -s * 0.6, -s * 0.65, s * 1.2, s * 1.2);
 
-  // Rotating tri-blade turbine
-  ctx.save();
-  ctx.rotate(timeSec * 1.1);
-  ctx.fillStyle = critical
-    ? `rgba(251, 113, 133, ${0.7 + pulse * 0.3})`
-    : `rgba(103, 232, 249, ${0.7 + pulse * 0.3})`;
-  for (let i = 0; i < 3; i += 1) {
-    ctx.rotate((Math.PI * 2) / 3);
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 0.03);
-    ctx.lineTo(s * 0.19, -s * 0.12);
-    ctx.lineTo(0, -s * 0.22);
-    ctx.closePath();
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // HP pips orbiting the housing
-  const maxHp = Math.max(1, core.maxHp);
-  for (let i = 0; i < maxHp; i += 1) {
-    const a = -Math.PI / 2 + (i / maxHp) * Math.PI * 2;
-    const px = Math.cos(a) * s * 0.62;
-    const py = Math.sin(a) * s * 0.62;
-    ctx.beginPath();
-    ctx.arc(px, py, s * 0.045, 0, Math.PI * 2);
-    ctx.fillStyle = i < core.hp ? (critical ? '#F87171' : '#34D399') : 'rgba(71,85,105,0.55)';
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-// =========================================================================
-// LAYER 2: BLIGHT CORRUPTION GROUND STAINS, HYPHAE & SPREAD THREAT WARNINGS
-// =========================================================================
-
-// Liquid corruption body: merges every blight cell into one continuous,
-// breathing viscous mass underneath the individual creatures. Open edges get
-// wobbling meniscus bulges (liquid tension), corners get rounded, and slow
-// bubbles drift inside the pool.
-function drawCorruptionLiquid(
-  ctx: CanvasRenderingContext2D,
-  geom: BoardGeometry,
-  renderBoard: Board,
-  animPhase: AnimMachinePhase,
-  spreadProgress: number,
-  infectedCoords: Coord[],
-  timeSec: number
-) {
-  const infectedKeySet = new Set(infectedCoords.map((pt) => `${pt.r},${pt.c}`));
-  const isBlightAt = (r: number, c: number): boolean => {
-    if (r < 0 || r >= GRID_SIZE || c < 0 || c >= GRID_SIZE) return false;
-    return renderBoard[r][c]?.faction === 'blight';
-  };
-
-  for (let r = 0; r < GRID_SIZE; r += 1) {
-    for (let c = 0; c < GRID_SIZE; c += 1) {
-      const cell = renderBoard[r]?.[c];
-      if (!cell || cell.faction !== 'blight') continue;
-      if (animPhase === 'SPREAD' && infectedKeySet.has(`${r},${c}`) && spreadProgress < 0.65) {
-        continue;
-      }
-      const alpha =
-        animPhase === 'SPREAD' && infectedKeySet.has(`${r},${c}`)
-          ? Math.max(0, Math.min(1, (spreadProgress - 0.65) / 0.35))
-          : 1;
-      if (alpha <= 0) continue;
-
-      const { x, y } = getCellTopLeft(geom, r, c);
-      const s = geom.cellSize;
-      const seed = r * 13.7 + c * 7.3;
-      const bulge = (0.1 + 0.035 * Math.sin(timeSec * 1.7 + seed)) * s;
-      const nb = {
-        up: isBlightAt(r - 1, c),
-        down: isBlightAt(r + 1, c),
-        left: isBlightAt(r, c - 1),
-        right: isBlightAt(r, c + 1),
-      };
-      const os = 0.8; // seam-covering overshoot toward blight neighbors
-
-      ctx.save();
-      ctx.globalAlpha = alpha;
-
-      // Flat liquid interior, spilling slightly into neighbor cells so the
-      // union reads as one seamless pool.
-      ctx.fillStyle = 'rgba(76, 29, 149, 0.62)';
-      ctx.fillRect(
-        x - (nb.left ? os : 0),
-        y - (nb.up ? os : 0),
-        s + (nb.left ? os : 0) + (nb.right ? os : 0),
-        s + (nb.up ? os : 0) + (nb.down ? os : 0)
-      );
-
-      // Meniscus bulges swelling outward on open edges.
-      const drawMeniscus = (
-        ax: number,
-        ay: number,
-        bx: number,
-        by: number,
-        mx: number,
-        my: number
-      ) => {
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.quadraticCurveTo(mx, my, bx, by);
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(76, 29, 149, 0.62)';
-        ctx.fill();
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.quadraticCurveTo(mx, my, bx, by);
-        ctx.strokeStyle = 'rgba(216, 180, 254, 0.4)';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      };
-      if (!nb.up) {
-        drawMeniscus(x, y, x + s, y, x + s / 2 + Math.sin(timeSec * 1.1 + seed) * s * 0.05, y - bulge);
-      }
-      if (!nb.down) {
-        drawMeniscus(x, y + s, x + s, y + s, x + s / 2 - Math.sin(timeSec * 1.3 + seed + 2) * s * 0.05, y + s + bulge);
-      }
-      if (!nb.left) {
-        drawMeniscus(x, y, x, y + s, x - bulge, y + s / 2 + Math.sin(timeSec * 1.5 + seed + 4) * s * 0.05);
-      }
-      if (!nb.right) {
-        drawMeniscus(x + s, y, x + s, y + s, x + s + bulge, y + s / 2 - Math.sin(timeSec * 0.9 + seed + 6) * s * 0.05);
-      }
-
-      // Rounded corners where the liquid edge turns.
-      const cornerR = (openCount: number) =>
-        (openCount === 2 ? 0.2 : openCount === 1 ? 0.13 : 0) * s *
-        (1 + 0.12 * Math.sin(timeSec * 1.9 + seed));
-      const corners: Array<{ px: number; py: number; open: number }> = [
-        { px: x, py: y, open: (nb.up ? 0 : 1) + (nb.left ? 0 : 1) },
-        { px: x + s, py: y, open: (nb.up ? 0 : 1) + (nb.right ? 0 : 1) },
-        { px: x, py: y + s, open: (nb.down ? 0 : 1) + (nb.left ? 0 : 1) },
-        { px: x + s, py: y + s, open: (nb.down ? 0 : 1) + (nb.right ? 0 : 1) },
-      ];
-      for (const corner of corners) {
-        if (corner.open === 0) continue;
-        ctx.beginPath();
-        ctx.arc(corner.px, corner.py, cornerR(corner.open), 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(76, 29, 149, 0.62)';
-        ctx.fill();
-      }
-
-      // Slow drifting bubbles: the pool feels alive and viscous.
-      if ((r * 5 + c * 3) % 4 < 2) {
-        ctx.fillStyle = 'rgba(168, 85, 247, 0.32)';
-        const drift = (k: number) => ({
-          dx: Math.sin(timeSec * 0.8 + seed * 0.7 + k * 2.1) * s * 0.16,
-          dy: Math.cos(timeSec * 0.65 + seed + k * 1.7) * s * 0.16,
-          rr: (0.07 + 0.03 * Math.sin(timeSec * 1.4 + k * 3 + seed)) * s,
-        });
-        for (const k of [1, 2]) {
-          const b = drift(k);
-          ctx.beginPath();
-          ctx.arc(x + s / 2 + b.dx, y + s / 2 + b.dy, Math.max(1.2, b.rr), 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-
-      ctx.restore();
-    }
-  }
-}
-
-function drawLayer2BlightAndThreats(
-  ctx: CanvasRenderingContext2D,
-  geom: BoardGeometry,
-  renderBoard: Board,
-  threatCoords: Coord[],
-  strikeCoords: Coord[],
-  blightDanger: boolean,
-  animPhase: AnimMachinePhase,
-  spreadProgress: number,
-  spreadSources: Array<{ from: Coord; to: Coord }>,
-  infectedCoords: Coord[],
-  blockedCoords: Coord[],
-  timeSec: number
-) {
-  const { size, pad, boardPx, cellSize } = geom;
-
-  const infectedKeySet = new Set(infectedCoords.map((pt) => `${pt.r},${pt.c}`));
-
-  // Collect currently visible blight cells (respecting spread fade-in staging)
-  const blightVisible: boolean[][] = Array.from({ length: GRID_SIZE }, () =>
-    Array.from({ length: GRID_SIZE }, () => false)
-  );
-  const stainAlphaMap = new Map<string, number>();
-  for (let r = 0; r < GRID_SIZE; r += 1) {
-    for (let c = 0; c < GRID_SIZE; c += 1) {
-      const cell = renderBoard[r]?.[c];
-      if (!cell || cell.faction !== 'blight') continue;
-      if (animPhase === 'SPREAD' && infectedKeySet.has(`${r},${c}`) && spreadProgress < 0.65) {
-        continue;
-      }
-      const stainAlpha =
-        animPhase === 'SPREAD' && infectedKeySet.has(`${r},${c}`)
-          ? Math.min(1, (spreadProgress - 0.65) / 0.35)
-          : 1;
-      blightVisible[r][c] = true;
-      stainAlphaMap.set(`${r},${c}`, stainAlpha);
-    }
-  }
-
-  const isBlightAt = (r: number, c: number): boolean =>
-    r >= 0 && r < GRID_SIZE && c >= 0 && c < GRID_SIZE && blightVisible[r][c];
-
-  // 1A. Connected necrotic erosion mass: per-cell organic blobs fused into one
-  // contiguous zone via center-to-center capsules toward blight neighbors.
-  for (let r = 0; r < GRID_SIZE; r += 1) {
-    for (let c = 0; c < GRID_SIZE; c += 1) {
-      if (!blightVisible[r][c]) continue;
-      const stainAlpha = stainAlphaMap.get(`${r},${c}`) || 1;
-      const { x: cx, y: cy } = getCellCenter(geom, r, c);
-
-      ctx.save();
-      ctx.globalAlpha = stainAlpha;
-
-      // Deep violet ground patch, per-cell jittered radius for organic silhouette
-      const blobR = cellSize * (0.56 + hashRand(r, c, 1) * 0.14);
-      const grad = ctx.createRadialGradient(cx, cy, cellSize * 0.06, cx, cy, blobR);
-      grad.addColorStop(0, 'rgba(76, 29, 149, 0.8)');
-      grad.addColorStop(0.6, 'rgba(59, 7, 100, 0.58)');
-      grad.addColorStop(1, 'rgba(30, 10, 54, 0)');
-      ctx.fillStyle = grad;
+    if (critical) {
+      ctx.strokeStyle = `rgba(251, 113, 133, ${0.5 + pulse * 0.45})`;
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(cx, cy, blobR, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Fuse with right / down blight neighbors so clusters read as one mass
-      ctx.lineCap = 'round';
-      for (const [dr, dc] of [
-        [0, 1],
-        [1, 0],
-      ] as const) {
-        if (!isBlightAt(r + dr, c + dc)) continue;
-        const { x: nx, y: ny } = getCellCenter(geom, r + dr, c + dc);
-        const mx = (cx + nx) / 2 + (hashRand(r, c, 2) - 0.5) * cellSize * 0.14;
-        const my = (cy + ny) / 2 + (hashRand(r, c, 3) - 0.5) * cellSize * 0.14;
-        ctx.strokeStyle = 'rgba(59, 7, 100, 0.52)';
-        ctx.lineWidth = cellSize * 0.62;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.quadraticCurveTo(mx, my, nx, ny);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-  }
-
-  // 1B. Interior texture: necrotic pustules & glowing spore glints per cell
-  for (let r = 0; r < GRID_SIZE; r += 1) {
-    for (let c = 0; c < GRID_SIZE; c += 1) {
-      if (!blightVisible[r][c]) continue;
-      const stainAlpha = stainAlphaMap.get(`${r},${c}`) || 1;
-      const { x: cx, y: cy } = getCellCenter(geom, r, c);
-
-      ctx.save();
-      ctx.globalAlpha = stainAlpha;
-      for (let i = 0; i < 3; i += 1) {
-        const px = cx + (hashRand(r, c, 10 + i) - 0.5) * cellSize * 0.62;
-        const py = cy + (hashRand(r, c, 20 + i) - 0.5) * cellSize * 0.62;
-        ctx.beginPath();
-        ctx.arc(px, py, cellSize * (0.045 + hashRand(r, c, 30 + i) * 0.035), 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(88, 28, 135, 0.55)';
-        ctx.fill();
-      }
-      const glowX = cx + (hashRand(r, c, 40) - 0.5) * cellSize * 0.5;
-      const glowY = cy + (hashRand(r, c, 41) - 0.5) * cellSize * 0.5;
-      const glint = 0.5 + 0.5 * Math.sin(timeSec * 2.4 + r * 2.7 + c * 1.9);
-      ctx.beginPath();
-      ctx.arc(glowX, glowY, cellSize * 0.05, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(216, 180, 254, ${0.3 + glint * 0.4})`;
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
-  // 1C. Mycelium rim + swaying hyphae tendrils only on cluster boundaries,
-  // so the erosion zone grows outward with organic fringed edges.
-  for (let r = 0; r < GRID_SIZE; r += 1) {
-    for (let c = 0; c < GRID_SIZE; c += 1) {
-      if (!blightVisible[r][c]) continue;
-      const stainAlpha = stainAlphaMap.get(`${r},${c}`) || 1;
-      const { x, y } = getCellTopLeft(geom, r, c);
-      const half = cellSize / 2;
-      const { x: cx, y: cy } = getCellCenter(geom, r, c);
-
-      ctx.save();
-      ctx.globalAlpha = stainAlpha;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-
-      const edgeSway = Math.sin(timeSec * 1.9 + r * 1.7 + c * 2.3) * 1.8;
-
-      for (const ortho of ORTHO_DIRS) {
-        const dr = ortho.dr;
-        const dc = ortho.dc;
-        if (isBlightAt(r + dr, c + dc)) continue;
-
-        // Wavy rim line along the exposed cell edge
-        const isHorizontal = dc !== 0;
-        const ex = cx + dc * half;
-        const ey = cy + dr * half;
-        ctx.strokeStyle = 'rgba(168, 85, 247, 0.5)';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        if (isHorizontal) {
-          const e1x = ex;
-          const e1y = y + cellSize * 0.16;
-          const e2x = ex;
-          const e2y = y + cellSize * 0.84;
-          ctx.moveTo(e1x, e1y);
-          ctx.quadraticCurveTo(
-            ex - dc * cellSize * 0.09 + edgeSway,
-            (e1y + e2y) / 2,
-            e2x,
-            e2y
-          );
-        } else {
-          const e1x = x + cellSize * 0.16;
-          const e1y = ey;
-          const e2x = x + cellSize * 0.84;
-          const e2y = ey;
-          ctx.moveTo(e1x, e1y);
-          ctx.quadraticCurveTo(
-            (e1x + e2x) / 2,
-            ey - dr * cellSize * 0.09 + edgeSway,
-            e2x,
-            e2y
-          );
-        }
-        ctx.stroke();
-
-        // Two creeping hyphae tendrils reaching past the boundary edge
-        for (let i = 0; i < 2; i += 1) {
-          const lane = i === 0 ? -0.26 : 0.26;
-          const reach = cellSize * (0.3 + hashRand(r * 4 + i, c, 50) * 0.18);
-          const sway2 = Math.sin(timeSec * 2.6 + i * 2.1 + r + c) * cellSize * 0.07;
-          let sx: number;
-          let sy: number;
-          let tipX: number;
-          let tipY: number;
-          if (isHorizontal) {
-            sx = ex + dc * cellSize * 0.04;
-            sy = cy + lane * cellSize;
-            tipX = ex + dc * reach;
-            tipY = sy + sway2 + (hashRand(r, c, 60 + i) - 0.5) * cellSize * 0.16;
-          } else {
-            sx = cx + lane * cellSize;
-            sy = ey + dr * cellSize * 0.04;
-            tipX = sx + sway2 + (hashRand(r, c, 60 + i) - 0.5) * cellSize * 0.16;
-            tipY = ey + dr * reach;
-          }
-          const midX = (sx + tipX) / 2 + (isHorizontal ? 0 : sway2 * 0.6);
-          const midY = (sy + tipY) / 2 + (isHorizontal ? sway2 * 0.6 : 0);
-          ctx.strokeStyle = 'rgba(147, 51, 234, 0.42)';
-          ctx.lineWidth = 1.4;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.quadraticCurveTo(midX, midY, tipX, tipY);
-          ctx.stroke();
-          // Glowing tip bulb
-          ctx.beginPath();
-          ctx.arc(tipX, tipY, 1.7, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(240, 171, 252, 0.75)';
-          ctx.fill();
-        }
-      }
-      ctx.restore();
-    }
-  }
-
-  // 1b. Liquid corruption body pooling beneath the creatures.
-  drawCorruptionLiquid(ctx, geom, renderBoard, animPhase, spreadProgress, infectedCoords, timeSec);
-
-  // 2. Breathing next-turn spread warnings (IDLE / PREVIEW)
-  if (animPhase !== 'SPREAD') {
-    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.2);
-    for (const pt of threatCoords) {
-      const { x: cx, y: cy } = getCellCenter(geom, pt.r, pt.c);
-      const rOuter = cellSize * (0.14 + pulse * 0.045);
-
-      ctx.beginPath();
-      ctx.arc(cx, cy, rOuter * 1.45, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(168, 85, 247, ${0.12 + pulse * 0.14})`;
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(cx, cy, rOuter * 0.58, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(216, 180, 254, ${0.55 + pulse * 0.35})`;
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(126, 34, 206, 0.85)';
-      ctx.lineWidth = 1.2;
+      ctx.arc(0, 0, s * 0.52, 0, Math.PI * 2);
       ctx.stroke();
     }
   } else {
-    // 3. Staged Blight Spread Animation:
-    // Phase 0..0.44: Blink threatened target beacons brightly
-    // Phase 0.44..1.0: Shoot dark-purple organic tendrils from source -> target
-    const blinkT = Math.min(1, spreadProgress / 0.44);
-    const blinkFlash = 0.5 + 0.5 * Math.sin(blinkT * Math.PI * 4);
-    for (const pt of infectedCoords) {
-      const { x: cx, y: cy } = getCellCenter(geom, pt.r, pt.c);
-      ctx.beginPath();
-      ctx.arc(cx, cy, cellSize * (0.24 + blinkFlash * 0.08), 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(192, 132, 252, ${0.28 + blinkFlash * 0.35})`;
-      ctx.fill();
-      ctx.strokeStyle = '#E879F9';
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
-    }
-
-    // Blocked friendly unit shield flare
-    for (const bPt of blockedCoords) {
-      const { x: cx, y: cy } = getCellCenter(geom, bPt.r, bPt.c);
-      ctx.beginPath();
-      ctx.arc(cx, cy, cellSize * 0.44, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(56, 189, 248, ${0.55 + blinkFlash * 0.4})`;
-      ctx.lineWidth = 2.6;
-      ctx.stroke();
-    }
-
-    if (spreadProgress > 0.42) {
-      const tendrilT = easeInOutCubic((spreadProgress - 0.42) / 0.58);
-      for (const link of spreadSources) {
-        const p1 = getCellCenter(geom, link.from.r, link.from.c);
-        const p2 = getCellCenter(geom, link.to.r, link.to.c);
-        const curX = p1.x + (p2.x - p1.x) * tendrilT;
-        const curY = p1.y + (p2.y - p1.y) * tendrilT;
-        const mx = (p1.x + curX) / 2 + (link.from.r - link.to.r) * 6;
-        const my = (p1.y + curY) / 2 + (link.to.c - link.from.c) * 6;
-
-        ctx.strokeStyle = '#6B21A8';
-        ctx.lineWidth = 5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(p1.x, p1.y);
-        ctx.quadraticCurveTo(mx, my, curX, curY);
-        ctx.stroke();
-
-        ctx.strokeStyle = '#D8B4FE';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(p1.x, p1.y);
-        ctx.quadraticCurveTo(mx, my, curX, curY);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(curX, curY, 4.2, 0, Math.PI * 2);
-        ctx.fillStyle = '#F0ABFC';
-        ctx.fill();
-      }
-    }
-  }
-
-  // 4. Perimeter critical Blight overload alert glow (when >= 21/30)
-  if (blightDanger) {
-    const alertPulse = 0.45 + 0.55 * Math.sin(timeSec * 5.2);
-    ctx.save();
-    ctx.strokeStyle = `rgba(225, 29, 72, ${0.38 + alertPulse * 0.42})`;
-    ctx.lineWidth = 4;
-    roundRectPath(ctx, pad - 4, pad - 4, boardPx + 8, boardPx + 8, 11);
-    ctx.stroke();
-
-    // Inner violet-crimson edge danger vignette
-    const edgeGrad = ctx.createRadialGradient(
-      size / 2,
-      size / 2,
-      boardPx * 0.36,
-      size / 2,
-      size / 2,
-      size * 0.72
-    );
-    edgeGrad.addColorStop(0, 'rgba(0,0,0,0)');
-    edgeGrad.addColorStop(1, `rgba(190, 24, 93, ${0.14 + alertPulse * 0.12})`);
-    ctx.fillStyle = edgeGrad;
-    ctx.fillRect(0, 0, size, size);
-    ctx.restore();
-  }
-
-  // 5. NETWORK STRIKE targets: cyan rotating crosshair rings on corruption
-  // cells that your grid (adjacent units / Core) can fire at right now.
-  if (animPhase !== 'SPREAD' && strikeCoords.length > 0) {
-    const aimPulse = 0.5 + 0.5 * Math.sin(timeSec * 3.4);
-    for (const pt of strikeCoords) {
-      const { x: cx, y: cy } = getCellCenter(geom, pt.r, pt.c);
-      const rr = cellSize * (0.3 + aimPulse * 0.04);
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(timeSec * 0.9 + pt.r * 0.7 + pt.c * 0.4);
-      ctx.strokeStyle = `rgba(103, 232, 249, ${0.5 + aimPulse * 0.35})`;
-      ctx.lineWidth = 1.8;
-      ctx.setLineDash([cellSize * 0.16, cellSize * 0.12]);
-      ctx.beginPath();
-      ctx.arc(0, 0, rr, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      // Crosshair ticks
-      ctx.beginPath();
-      for (const [tx, ty] of [
-        [rr, 0],
-        [-rr, 0],
-        [0, rr],
-        [0, -rr],
-      ] as Array<[number, number]>) {
-        ctx.moveTo(tx * 0.62, ty * 0.62);
-        ctx.lineTo(tx * 1.12, ty * 1.12);
-      }
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-}
-
-// =========================================================================
-// LAYER 3: ROW-SORTED ENTITIES WITH DISTINCT SILHOUETTES (NO RING BADGES)
-// =========================================================================
-// Shield is shown as compact armor pips docked under the machine instead of a
-// uniform ring halo, so units no longer read as "one circular badge per cell".
-function drawShieldPips(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  cellSize: number,
-  shieldHp: number,
-  maxShield: number,
-  tint: string
-) {
-  const total = Math.max(1, maxShield);
-  if (total <= 0) return;
-  const pipW = cellSize * 0.17;
-  const pipH = cellSize * 0.08;
-  const gap = cellSize * 0.06;
-  const totalW = total * pipW + (total - 1) * gap;
-  const baseY = cy + cellSize * 0.42;
-  for (let i = 0; i < total; i += 1) {
-    const px = cx - totalW / 2 + i * (pipW + gap);
     ctx.beginPath();
-    ctx.moveTo(px, baseY);
-    ctx.lineTo(px + pipW, baseY);
-    ctx.lineTo(px + pipW - pipH * 0.42, baseY + pipH);
-    ctx.lineTo(px + pipH * 0.42, baseY + pipH);
-    ctx.closePath();
-    if (i < shieldHp) {
-      ctx.fillStyle = tint;
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(9, 13, 22, 0.85)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      // Top glint for intact armor
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-      ctx.fillRect(px + pipW * 0.18, baseY + 1, pipW * 0.42, 1.4);
-    } else {
-      ctx.fillStyle = 'rgba(71, 85, 105, 0.42)';
-      ctx.fill();
-    }
+    roundRectPath(ctx, -s * 0.42, -s * 0.42, s * 0.84, s * 0.84, 6);
+    ctx.fillStyle = '#3F423B';
+    ctx.fill();
+    ctx.strokeStyle = critical ? '#FB7185' : '#38BDF8';
+    ctx.lineWidth = 2;
+    ctx.stroke();
   }
-}
 
-// Enchantment shown as glowing corner brackets hugging the tile edges
-function drawEnchantBrackets(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  size: number,
-  color: string,
-  timeSec: number
-) {
-  const len = size * 0.16;
-  const inset = 2.5;
-  const x1 = x + inset;
-  const y1 = y + inset;
-  const x2 = x + size - inset;
-  const y2 = y + size - inset;
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2;
-  ctx.lineCap = 'round';
-  ctx.globalAlpha = 0.75 + 0.25 * Math.sin(timeSec * 3.2);
-  ctx.beginPath();
-  ctx.moveTo(x1, y1 + len);
-  ctx.lineTo(x1, y1);
-  ctx.lineTo(x1 + len, y1);
-  ctx.moveTo(x2 - len, y1);
-  ctx.lineTo(x2, y1);
-  ctx.lineTo(x2, y1 + len);
-  ctx.moveTo(x2, y2 - len);
-  ctx.lineTo(x2, y2);
-  ctx.lineTo(x2 - len, y2);
-  ctx.moveTo(x1 + len, y2);
-  ctx.lineTo(x1, y2);
-  ctx.lineTo(x1, y2 - len);
+  // Crisp iron-trimmed HP plaque anchored cleanly below the armored blast door
+  const badgeW = geom.cellSize * 0.44;
+  const badgeH = Math.max(13, geom.cellSize * 0.24);
+  const badgeY = geom.cellSize * 0.27;
+  ctx.fillStyle = critical ? 'rgba(136, 19, 55, 0.94)' : 'rgba(15, 18, 22, 0.92)';
+  roundRectPath(ctx, -badgeW / 2, badgeY, badgeW, badgeH, 4);
+  ctx.fill();
+  ctx.strokeStyle = critical ? '#FB7185' : '#D97706';
+  ctx.lineWidth = 1.2;
   ctx.stroke();
+
+  ctx.fillStyle = '#FEF3C7';
+  ctx.font = `900 ${Math.max(10, Math.round(geom.cellSize * 0.21))}px "JetBrains Mono", monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${core.hp}`, 0, badgeY + badgeH / 2 + 0.5);
+
   ctx.restore();
 }
 
-function drawUnitSilhouette(
+function drawUnit(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   cellSize: number,
-  unitType: UnitType,
-  direction: Direction,
-  shieldHp: number,
-  maxShield: number,
-  enchant: TileEnchantment | undefined,
+  unit: UnitInstance,
   alpha: number,
-  thrustOffset: number,
-  timeSec: number
+  timeSec: number,
+  firePulse?: { progress: number; dx: number; dy: number; color: string },
+  hasSynergy?: boolean
 ) {
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  const s = cellSize * 0.88;
+  const s = cellSize * 0.9;
+  const kickWave = firePulse ? Math.sin(firePulse.progress * Math.PI) : 0;
+  const kickPx = kickWave * cellSize * 0.085;
+  const drawCx = cx - (firePulse ? firePulse.dx * kickPx : 0);
+  const drawCy = cy - (firePulse ? firePulse.dy * kickPx : 0);
+  const pulseScale = 1 + kickWave * 0.1;
 
-  // Ground drop shadow for 2.5D depth
+  ctx.save();
+  ctx.globalAlpha = unit.offline ? alpha * 0.42 : alpha;
+
+  // Ground shadow + Hand-painted mossy stone parapet foundation (or dirt tread track for Ram)
+  ctx.fillStyle = 'rgba(4, 7, 12, 0.62)';
   ctx.beginPath();
-  ctx.ellipse(cx, cy + s * 0.34, s * 0.36, s * 0.14, 0, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(5, 8, 15, 0.58)';
+  ctx.ellipse(drawCx + 1.5, drawCy + cellSize * 0.1, s * 0.44, s * 0.36, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Enchantment corner brackets instead of a dashed ring halo
-  const enchColor = getEnchantAccent(enchant);
-  if (enchColor) {
-    drawEnchantBrackets(ctx, cx - cellSize / 2, cy - cellSize / 2, cellSize, enchColor, timeSec);
+  if (unit.unitType === 'ram') {
+    // Earthen skid marks / dirt clearing under Ram bulldozer
+    ctx.save();
+    ctx.translate(drawCx, drawCy);
+    ctx.rotate(DIR_ANGLES[unit.direction]);
+    ctx.fillStyle = 'rgba(42, 31, 23, 0.72)';
+    roundRectPath(ctx, -s * 0.46, -s * 0.3, s * 0.78, s * 0.16, 3);
+    ctx.fill();
+    roundRectPath(ctx, -s * 0.46, s * 0.14, s * 0.78, s * 0.16, 3);
+    ctx.fill();
+    ctx.restore();
+  } else {
+    // Mossy stone turret foundation ring anchored into the canyon terrain
+    ctx.save();
+    ctx.translate(drawCx, drawCy + cellSize * 0.05);
+    ctx.fillStyle = '#2D2B28';
+    ctx.strokeStyle = '#090D14';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, s * 0.43, s * 0.36, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(168, 162, 158, 0.28)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, s * 0.36, s * 0.3, 0, Math.PI, Math.PI * 2);
+    ctx.stroke();
+
+    // Small olive-moss tufts hugging stone base
+    ctx.fillStyle = 'rgba(77, 124, 15, 0.68)';
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.3, s * 0.16, s * 0.1, s * 0.06, -0.4, 0, Math.PI * 2);
+    ctx.ellipse(s * 0.31, s * 0.13, s * 0.09, s * 0.05, 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
-  if (unitType === 'ram') {
-    // Tracked yellow engineering bulldozer with forward hydraulic blade
+  if (firePulse && !unit.offline) {
     ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(DIR_ANGLES[direction]);
+    ctx.globalAlpha = (1 - firePulse.progress) * 0.6;
+    ctx.strokeStyle = firePulse.color;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(drawCx, drawCy, cellSize * (0.28 + firePulse.progress * 0.26), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
-    const lunge = thrustOffset * s * 0.3;
-    // Conveyor-style tread roll: links advance exactly one spacing then wrap
-    const treadShift = (timeSec * (s * 0.06) * (1 + Math.abs(thrustOffset) * 2)) % (s * 0.1);
+  // Overclocked active combat ring
+  if (unit.overclocked && !unit.offline) {
+    const ocPulse = 0.65 + 0.35 * Math.sin(timeSec * 8);
+    ctx.save();
+    ctx.strokeStyle = `rgba(249, 115, 22, ${ocPulse})`;
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([4, 3]);
+    ctx.lineDashOffset = -timeSec * 18;
+    ctx.beginPath();
+    ctx.arc(drawCx, drawCy, cellSize * 0.44, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
-    // Heavy full-length treads with animated track links
-    const drawTread = (ty: number) => {
-      ctx.fillStyle = '#131B2A';
-      ctx.strokeStyle = '#CA8A04';
-      ctx.lineWidth = 1.4;
-      roundRectPath(ctx, -s * 0.36, ty, s * 0.62, s * 0.15, s * 0.06);
-      ctx.fill();
-      ctx.stroke();
+  // Star Aura for ★2 and ★3 (circular tactical halo)
+  if (unit.star >= 2 && !unit.offline) {
+    const aura = 0.55 + 0.35 * Math.sin(timeSec * 4);
+    ctx.strokeStyle = unit.star === 3 ? `rgba(250, 204, 21, ${aura})` : `rgba(56, 189, 248, ${aura * 0.85})`;
+    ctx.lineWidth = unit.star === 3 ? 2.2 : 1.5;
+    ctx.beginPath();
+    ctx.arc(drawCx, drawCy, cellSize * 0.44, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 
-      // Rolling track links (conveyor shift, speeds up while lunging)
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.75)';
-      ctx.lineWidth = 1.2;
-      for (let i = 0; i < 7; i += 1) {
-        const lx = -s * 0.35 + i * s * 0.1 + treadShift;
-        if (lx < -s * 0.35 || lx > s * 0.24) continue;
-        ctx.beginPath();
-        ctx.moveTo(lx, ty + s * 0.02);
-        ctx.lineTo(lx, ty + s * 0.13);
-        ctx.stroke();
-      }
+  ctx.save();
+  ctx.translate(drawCx, drawCy);
+  if (pulseScale !== 1) {
+    ctx.scale(pulseScale, pulseScale);
+  }
 
-      // Road wheels
-      ctx.fillStyle = '#334155';
-      for (let i = 0; i < 3; i += 1) {
-        ctx.beginPath();
-        ctx.arc(-s * 0.24 + i * s * 0.22, ty + s * 0.075, s * 0.038, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    };
-    drawTread(-s * 0.34);
-    drawTread(s * 0.19);
-
-    // Armored hull with sloped front glacis
+  const turretSprite = getCutoutSpriteCanvas(unit.unitType);
+  if (turretSprite) {
+    if (unit.unitType === 'ram') {
+      ctx.rotate(DIR_ANGLES[unit.direction]);
+    }
+    const drawSize = unit.star === 3 ? s * 1.04 : unit.star === 2 ? s * 0.99 : s * 0.94;
+    ctx.drawImage(turretSprite, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
+  } else if (unit.unitType === 'ram') {
+    ctx.rotate(DIR_ANGLES[unit.direction]);
     ctx.fillStyle = '#EAB308';
     ctx.strokeStyle = '#422006';
     ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.32, -s * 0.22);
-    ctx.lineTo(s * 0.06, -s * 0.22);
-    ctx.lineTo(s * 0.2, -s * 0.14);
-    ctx.lineTo(s * 0.2, s * 0.14);
-    ctx.lineTo(s * 0.06, s * 0.22);
-    ctx.lineTo(-s * 0.32, s * 0.22);
-    ctx.closePath();
+    roundRectPath(ctx, -s * 0.3, -s * 0.22, s * 0.46, s * 0.44, 4);
     ctx.fill();
     ctx.stroke();
-
-    // Hull warning stripe
-    ctx.fillStyle = 'rgba(30, 12, 2, 0.55)';
-    ctx.fillRect(-s * 0.28, -s * 0.05, s * 0.44, s * 0.1);
-    ctx.fillStyle = '#FDE047';
-    for (let i = 0; i < 3; i += 1) {
-      ctx.beginPath();
-      const bx = -s * 0.26 + i * s * 0.16;
-      ctx.moveTo(bx, s * 0.05);
-      ctx.lineTo(bx + s * 0.06, -s * 0.05);
-      ctx.lineTo(bx + s * 0.09, -s * 0.05);
-      ctx.lineTo(bx + s * 0.03, s * 0.05);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // Cabin hatch + forward chevron
-    ctx.fillStyle = '#FEF08A';
-    roundRectPath(ctx, -s * 0.24, -s * 0.15, s * 0.24, s * 0.3, 2.5);
-    ctx.fill();
-    ctx.strokeStyle = '#713F12';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.17, -s * 0.05);
-    ctx.lineTo(-s * 0.06, 0);
-    ctx.lineTo(-s * 0.17, s * 0.05);
-    ctx.stroke();
-
-    // Exhaust stack with idle smoke puff hint
-    ctx.fillStyle = '#54636F';
-    roundRectPath(ctx, -s * 0.34, -s * 0.1, s * 0.08, s * 0.09, 1.5);
-    ctx.fill();
-
-    // Hydraulic pistons extending with the blade
-    ctx.fillStyle = '#94A3B8';
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 0.8;
-    ctx.fillRect(s * 0.18, -s * 0.16, s * 0.1 + lunge, s * 0.07);
-    ctx.fillRect(s * 0.18, s * 0.09, s * 0.1 + lunge, s * 0.07);
-
-    // Heavy curved dozer blade with cutting teeth (lunges with thrustOffset!)
-    ctx.fillStyle = '#FDE047';
-    ctx.strokeStyle = '#422006';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(s * 0.26 + lunge, -s * 0.36);
-    ctx.quadraticCurveTo(s * 0.44 + lunge, 0, s * 0.26 + lunge, s * 0.36);
-    ctx.lineTo(s * 0.36 + lunge, s * 0.33);
-    ctx.quadraticCurveTo(s * 0.52 + lunge, 0, s * 0.36 + lunge, -s * 0.33);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Blade cutting teeth
-    ctx.fillStyle = '#F8FAFC';
-    ctx.strokeStyle = '#422006';
-    ctx.lineWidth = 0.9;
-    for (let i = -1; i <= 1; i += 1) {
-      const ty = i * s * 0.2;
-      ctx.beginPath();
-      ctx.moveTo(s * 0.44 + lunge, ty - s * 0.045);
-      ctx.lineTo(s * 0.54 + lunge, ty);
-      ctx.lineTo(s * 0.44 + lunge, ty + s * 0.045);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-    }
-
-    ctx.restore();
-  } else if (unitType === 'flank') {
-    // Tripod-anchored green sentinel turret with rotating optic lens
-    ctx.save();
-    ctx.translate(cx, cy);
-
-    // 3 armored stabilizer legs
-    ctx.fillStyle = '#14532D';
-    ctx.strokeStyle = '#86EFAC';
-    ctx.lineWidth = 1;
-    for (let i = 0; i < 3; i += 1) {
-      const a = -Math.PI / 2 + (i * Math.PI * 2) / 3;
-      ctx.save();
-      ctx.rotate(a);
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.08, -s * 0.16);
-      ctx.lineTo(s * 0.08, -s * 0.16);
-      ctx.lineTo(0, -s * 0.36);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Hex turret housing
-    ctx.beginPath();
-    for (let i = 0; i < 6; i += 1) {
-      const a = (i * Math.PI) / 3 - Math.PI / 6;
-      const px = Math.cos(a) * s * 0.24;
-      const py = Math.sin(a) * s * 0.24;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
+  } else if (unit.unitType === 'flank') {
     ctx.fillStyle = '#16A34A';
-    ctx.fill();
-    ctx.strokeStyle = '#052E16';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Inner glowing optic lens
-    const sweep = Math.sin(timeSec * 2.4) * 0.35;
     ctx.beginPath();
-    ctx.arc(0, 0, s * 0.13, 0, Math.PI * 2);
-    ctx.fillStyle = '#4ADE80';
+    ctx.arc(0, 0, s * 0.3, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#052E16';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(Math.cos(sweep) * s * 0.02, Math.sin(sweep) * s * 0.02, s * 0.055, 0, Math.PI * 2);
-    ctx.fillStyle = '#ECFDF5';
-    ctx.fill();
-
-    ctx.restore();
-  } else if (unitType === 'pulse') {
-    // Blue energy pylon tower with concentric reactor rings
-    ctx.save();
-    ctx.translate(cx, cy);
-
-    // Side stabilizer fins
-    ctx.fillStyle = '#0369A1';
-    ctx.strokeStyle = '#082F49';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.28, s * 0.22);
-    ctx.lineTo(-s * 0.13, -s * 0.04);
-    ctx.lineTo(-s * 0.07, s * 0.26);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(s * 0.28, s * 0.22);
-    ctx.lineTo(s * 0.13, -s * 0.04);
-    ctx.lineTo(s * 0.07, s * 0.26);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Central tapered spire
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.12, s * 0.28);
-    ctx.lineTo(-s * 0.07, -s * 0.18);
-    ctx.lineTo(s * 0.07, -s * 0.18);
-    ctx.lineTo(s * 0.12, s * 0.28);
-    ctx.closePath();
+  } else if (unit.unitType === 'pulse') {
     ctx.fillStyle = '#0284C7';
-    ctx.fill();
-    ctx.strokeStyle = '#082F49';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-
-    // Pulsing concentric arc rings around top emitter
-    const ringPulse = 0.5 + 0.5 * Math.sin(timeSec * 4.5);
     ctx.beginPath();
-    ctx.arc(0, -s * 0.17, s * (0.17 + ringPulse * 0.04), 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(0, -s * 0.17, s * 0.11, 0, Math.PI * 2);
-    ctx.fillStyle = '#38BDF8';
+    ctx.arc(0, 0, s * 0.28, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#082F49';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(0, -s * 0.17, s * 0.048, 0, Math.PI * 2);
-    ctx.fillStyle = '#F0F9FF';
-    ctx.fill();
-
-    ctx.restore();
   } else {
-    // Red alchemical throwable bomb with bubbling core & sparked fuse
-    ctx.save();
-    ctx.translate(cx, cy);
-
-    // Fuse wire + spark
-    ctx.beginPath();
-    ctx.moveTo(s * 0.05, -s * 0.22);
-    ctx.quadraticCurveTo(s * 0.18, -s * 0.36, s * 0.27, -s * 0.28);
-    ctx.strokeStyle = '#FDE047';
-    ctx.lineWidth = 2;
-    ctx.lineCap = 'round';
-    ctx.stroke();
-
-    const sparkR = s * (0.06 + 0.025 * Math.sin(timeSec * 14));
-    ctx.beginPath();
-    ctx.arc(s * 0.27, -s * 0.28, sparkR, 0, Math.PI * 2);
-    ctx.fillStyle = '#F97316';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(s * 0.27, -s * 0.28, sparkR * 0.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#FEF9C3';
-    ctx.fill();
-
-    // Metallic collar
-    ctx.fillStyle = '#475569';
-    ctx.strokeStyle = '#0F172A';
-    ctx.lineWidth = 1.4;
-    roundRectPath(ctx, -s * 0.1, -s * 0.24, s * 0.2, s * 0.09, 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Sphere flask
-    ctx.beginPath();
-    ctx.arc(0, s * 0.05, s * 0.26, 0, Math.PI * 2);
     ctx.fillStyle = '#E11D48';
-    ctx.fill();
-    ctx.strokeStyle = '#4C0519';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Inner glow
     ctx.beginPath();
-    ctx.arc(-s * 0.07, -s * 0.02, s * 0.08, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 228, 230, 0.75)';
+    ctx.arc(0, 0, s * 0.28, 0, Math.PI * 2);
     ctx.fill();
+  }
+  ctx.restore();
 
-    ctx.restore();
+  // Star pips (top-left) with high-contrast dark ink stroke
+  const starsText = '★'.repeat(unit.star);
+  ctx.font = `900 ${Math.max(9, Math.round(cellSize * 0.2))}px sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.strokeStyle = '#090D14';
+  ctx.lineWidth = 3.2;
+  ctx.strokeText(starsText, cx - cellSize * 0.42, cy - cellSize * 0.43);
+  ctx.fillStyle = unit.star === 3 ? '#FDE047' : unit.star === 2 ? '#7DD3FC' : '#E2E8F0';
+  ctx.fillText(starsText, cx - cellSize * 0.42, cy - cellSize * 0.43);
+
+  // Synergy active diamond indicator (top-right)
+  if (hasSynergy && !unit.offline) {
+    const sx = cx + cellSize * 0.35;
+    const sy = cy - cellSize * 0.34;
+    const dr = cellSize * 0.085;
+    ctx.fillStyle = unit.overclocked ? '#FB923C' : '#22D3EE';
+    ctx.strokeStyle = '#090D14';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - dr);
+    ctx.lineTo(sx + dr, sy);
+    ctx.lineTo(sx, sy + dr);
+    ctx.lineTo(sx - dr, sy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
   }
 
-  // Docked armor pips under the chassis (replaces the old circular shield ring)
-  if (unitType !== 'blast') {
-    const shieldTint =
-      unitType === 'ram'
-        ? '#FDE047'
-        : unitType === 'flank'
-        ? '#4ADE80'
-        : '#38BDF8';
-    drawShieldPips(ctx, cx, cy, cellSize, shieldHp, maxShield, shieldTint);
+  // Inked dark-stone framed Shield gauge (bottom)
+  const barW = cellSize * 0.72;
+  const barH = Math.max(4, cellSize * 0.095);
+  const bx = cx - barW / 2;
+  const by = cy + cellSize * 0.35;
+  ctx.fillStyle = '#090D14';
+  roundRectPath(ctx, bx - 1.5, by - 1.5, barW + 3, barH + 3, 2.5);
+  ctx.fill();
+  ctx.strokeStyle = '#44403C';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  const ratio = Math.max(0, Math.min(1, unit.shieldHp / Math.max(1, unit.maxShield)));
+  ctx.fillStyle = unit.offline ? '#F59E0B' : unit.overclocked ? '#FB923C' : '#38BDF8';
+  roundRectPath(ctx, bx, by, barW * ratio, barH, 1.5);
+  ctx.fill();
+
+  if (unit.offline) {
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#090D14';
+    ctx.lineWidth = 3.2;
+    ctx.font = `900 ${Math.max(8, Math.round(cellSize * 0.19))}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.strokeText('OFF', cx, cy);
+    ctx.fillStyle = '#F59E0B';
+    ctx.fillText('OFF', cx, cy);
   }
 
   ctx.restore();
 }
 
-function drawBlightSilhouette(
+function drawEnemy(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   cellSize: number,
-  cell: Cell,
-  scale: number,
-  alpha: number,
-  hitFlash: number,
-  timeSec: number
+  kind: EnemyKind,
+  hp: number,
+  maxHp: number,
+  stunned: boolean,
+  frozen: boolean,
+  timeSec: number,
+  bossId?: BossId,
+  slowed?: boolean,
+  shield?: number,
+  maxShield?: number,
+  isFocused?: boolean,
+  emergeProgress = 1
 ) {
-  const kind = cell.blightKind || 'spore';
-  const hp = cell.hp || 1;
-  const s = cellSize * 0.86 * scale;
+  const s = cellSize * 0.9;
+  const emergeClamp = Math.max(0, Math.min(1, emergeProgress));
+  const emergeEase = 1 - Math.pow(1 - emergeClamp, 3);
+  const emergeLiftY = (1 - emergeEase) * s * 0.22;
+  const emergeScale = 0.44 + 0.56 * emergeEase;
+  const emergeAlpha = emergeClamp < 1 ? 0.25 + 0.75 * Math.min(1, emergeClamp * 2.2) : 1;
+
+  const bob =
+    kind === 'wisp'
+      ? Math.sin(timeSec * 5.2 + cx * 0.1) * s * 0.05 - s * 0.06
+      : Math.sin(timeSec * 4.6 + cx * 0.08 + cy * 0.05) * s * 0.018;
+  const walkSway =
+    kind === 'hive' || kind === 'boss'
+      ? 0
+      : kind === 'wisp'
+      ? Math.sin(timeSec * 6 + cx * 0.1) * 0.04
+      : Math.sin(timeSec * (kind === 'spore' ? 13 : 8) + cx * 0.14 + cy * 0.07) * 0.065;
 
   ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.translate(cx, cy);
+  ctx.globalAlpha = emergeAlpha;
+  ctx.translate(cx, cy + bob + emergeLiftY);
+  if (emergeScale < 0.999) {
+    ctx.scale(emergeScale, emergeScale);
+  }
 
-  // Ground shadow
+  // Soft inked ground drop shadow
+  ctx.fillStyle = 'rgba(4, 7, 12, 0.58)';
   ctx.beginPath();
-  ctx.ellipse(0, s * 0.34, s * 0.35, s * 0.13, 0, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(10, 4, 22, 0.6)';
+  ctx.ellipse(1, kind === 'wisp' ? s * 0.32 : s * 0.14, s * 0.35, s * 0.22, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  if (kind === 'spore') {
-    const breathe = 1 + 0.04 * Math.sin(timeSec * 3.4 + cx * 0.05);
-    ctx.scale(breathe, breathe);
-
-    // Fungal root skirt
+  if (kind === 'boss') {
+    const auraColor =
+      bossId === 'thorn_carapace'
+        ? 'rgba(139, 92, 246, 0.35)'
+        : bossId === 'plague_wind'
+        ? 'rgba(34, 211, 238, 0.35)'
+        : bossId === 'shield_breaker'
+        ? 'rgba(132, 204, 22, 0.35)'
+        : 'rgba(232, 121, 249, 0.38)';
+    const bossAura = ctx.createRadialGradient(0, 0, 2, 0, 0, s * 0.64);
+    bossAura.addColorStop(0, auraColor);
+    bossAura.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = bossAura;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.26, s * 0.18);
-    ctx.quadraticCurveTo(0, s * 0.02, s * 0.26, s * 0.18);
-    ctx.quadraticCurveTo(0, s * 0.34, -s * 0.26, s * 0.18);
-    ctx.fillStyle = '#4C1D95';
+    ctx.arc(0, 0, s * 0.64, 0, Math.PI * 2);
     ctx.fill();
 
-    // Bulbous spore sac
-    ctx.beginPath();
-    ctx.arc(0, -s * 0.02, s * 0.24, 0, Math.PI * 2);
-    ctx.fillStyle = hitFlash > 0 ? '#F5D0FE' : '#7E22CE';
-    ctx.fill();
-    ctx.strokeStyle = '#2E1065';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Toxic glowing pustules
-    ctx.fillStyle = '#E9D5FF';
-    ctx.beginPath();
-    ctx.arc(-s * 0.09, -s * 0.09, s * 0.06, 0, Math.PI * 2);
-    ctx.arc(s * 0.1, s * 0.02, s * 0.045, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (kind === 'thorn') {
-    // Jagged spiked chitin carapace
-    ctx.beginPath();
-    const spikes = 8;
-    for (let i = 0; i < spikes * 2; i += 1) {
-      const a = (i * Math.PI) / spikes - Math.PI / 2;
-      const rad = i % 2 === 0 ? s * 0.39 : s * 0.23;
-      const px = Math.cos(a) * rad;
-      const py = Math.sin(a) * rad;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fillStyle = hitFlash > 0 ? '#F5D0FE' : '#4C1D95';
-    ctx.fill();
-    ctx.strokeStyle = '#1E0B3B';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Inner armored diamond plate
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 0.21);
-    ctx.lineTo(s * 0.21, 0);
-    ctx.lineTo(0, s * 0.21);
-    ctx.lineTo(-s * 0.21, 0);
-    ctx.closePath();
-    ctx.fillStyle = '#7C3AED';
-    ctx.fill();
-    ctx.strokeStyle = '#DDD6FE';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Crisp HP badge inside core
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `800 ${Math.max(11, Math.round(cellSize * 0.28))}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(hp), 0, 1);
-  } else if (kind === 'husk') {
-    // A consumed friendly unit, risen as corrupted matter: dark maroon mass
-    // with smoldering rose fissures. Visibly distinct from purple Blight.
-    const writhe = 1 + 0.05 * Math.sin(timeSec * 4.6 + cx * 0.07);
-    ctx.scale(writhe, 1 / writhe);
-
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.3, s * 0.24);
-    ctx.quadraticCurveTo(-s * 0.38, -s * 0.08, -s * 0.12, -s * 0.18);
-    ctx.quadraticCurveTo(-s * 0.04, -s * 0.4, s * 0.18, -s * 0.26);
-    ctx.quadraticCurveTo(s * 0.4, -s * 0.2, s * 0.3, s * 0.06);
-    ctx.quadraticCurveTo(s * 0.42, s * 0.24, s * 0.16, s * 0.3);
-    ctx.quadraticCurveTo(0, s * 0.4, -s * 0.3, s * 0.24);
-    ctx.closePath();
-    ctx.fillStyle = hitFlash > 0 ? '#FECDD3' : '#3F0D2B';
-    ctx.fill();
-    ctx.strokeStyle = '#1B040F';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Smoldering fissures
-    ctx.strokeStyle = '#FB7185';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.16, s * 0.1);
-    ctx.quadraticCurveTo(0, s * 0.2, s * 0.18, s * 0.06);
-    ctx.stroke();
-
-    // Burning eyes
-    ctx.fillStyle = '#F43F5E';
-    ctx.beginPath();
-    ctx.arc(-s * 0.1, -s * 0.1, s * 0.06, 0, Math.PI * 2);
-    ctx.arc(s * 0.12, -s * 0.04, s * 0.045, 0, Math.PI * 2);
-    ctx.fill();
-
-    // HP badge
-    ctx.fillStyle = '#FDA4AF';
-    ctx.font = `800 ${Math.max(11, Math.round(cellSize * 0.26))}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(hp), 0, -s * 0.32);
-  } else if (kind === 'rift') {
-    const maxHp = cell.maxHp ?? 10;
-    const enraged = hp <= Math.ceil(maxHp / 2);
-    const pulse = 1 + 0.06 * Math.sin(timeSec * 5.2);
-    // The mother looms larger than every other corruption cell.
-    ctx.scale(1.16, 1.16);
-
-    ctx.save();
-    ctx.scale(pulse, 1);
-
-    // Jagged portal ring
-    ctx.beginPath();
-    const points = 8;
-    for (let i = 0; i < points * 2; i += 1) {
-      const a = (i * Math.PI) / points - Math.PI / 2 + timeSec * 0.35;
-      const rad = i % 2 === 0 ? s * 0.4 : s * 0.26;
-      const px = Math.cos(a) * rad;
-      const py = Math.sin(a) * rad;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fillStyle = hitFlash > 0 ? '#FDF2F8' : enraged ? '#7F1D1D' : '#3B0764';
-    ctx.fill();
-    ctx.strokeStyle = enraged ? '#FB7185' : '#E879F9';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Inner void
-    ctx.beginPath();
-    ctx.ellipse(0, 0, s * 0.17, s * 0.26, 0, 0, Math.PI * 2);
-    ctx.fillStyle = '#09010F';
-    ctx.fill();
-    ctx.strokeStyle = enraged ? '#FDA4AF' : '#F0ABFC';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Central energy beam
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 0.22);
-    ctx.lineTo(-s * 0.05, 0);
-    ctx.lineTo(0, s * 0.22);
-    ctx.lineTo(s * 0.05, 0);
-    ctx.closePath();
-    ctx.fillStyle = enraged ? '#F87171' : '#F5D0FE';
-    ctx.fill();
-
-    // Mother HP bar
-    const barW = s * 0.72;
-    const barH = s * 0.07;
-    ctx.fillStyle = 'rgba(9, 1, 15, 0.85)';
-    ctx.fillRect(-barW / 2, s * 0.34, barW, barH);
-    ctx.fillStyle = enraged ? '#FB7185' : '#E879F9';
-    ctx.fillRect(-barW / 2, s * 0.34, barW * Math.max(0, hp / maxHp), barH);
-    ctx.strokeStyle = enraged ? '#FDA4AF' : '#F0ABFC';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(-barW / 2, s * 0.34, barW, barH);
-
-    ctx.restore();
-  } else {
-    // Brood Hive Nest: towering spiky crown + pulsing nucleus + orbiting spore motes
-    const pulse = 1 + 0.06 * Math.sin(timeSec * 4);
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.33, s * 0.25);
-    ctx.lineTo(-s * 0.22, -s * 0.12);
-    ctx.lineTo(-s * 0.1, -s * 0.02);
-    ctx.lineTo(0, -s * 0.36);
-    ctx.lineTo(s * 0.1, -s * 0.02);
-    ctx.lineTo(s * 0.22, -s * 0.12);
-    ctx.lineTo(s * 0.33, s * 0.25);
-    ctx.closePath();
-    ctx.fillStyle = hitFlash > 0 ? '#F5D0FE' : '#3B0764';
-    ctx.fill();
-    ctx.strokeStyle = '#E879F9';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-
-    // Orbiting spore motes
-    for (let i = 0; i < 3; i += 1) {
-      const a = timeSec * 2.1 + (i * Math.PI * 2) / 3;
-      const mx = Math.cos(a) * s * 0.35;
-      const my = Math.sin(a) * s * 0.22 - s * 0.05;
+    if (bossId === 'plague_wind') {
+      ctx.save();
+      ctx.rotate(-timeSec * 1.8);
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([s * 0.16, s * 0.1]);
       ctx.beginPath();
-      ctx.arc(mx, my, s * 0.045, 0, Math.PI * 2);
-      ctx.fillStyle = '#F0ABFC';
-      ctx.fill();
+      ctx.arc(0, 0, s * 0.48, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  const enemySprite = getCutoutSpriteCanvas(kind);
+  if (enemySprite) {
+    ctx.save();
+    if (walkSway !== 0) {
+      ctx.rotate(walkSway);
+    }
+    if (kind === 'hive') {
+      const throb = 1 + 0.055 * Math.sin(timeSec * 4.5);
+      ctx.scale(throb, throb);
+    } else if (kind === 'wisp') {
+      const wingFlutter = 1 + 0.05 * Math.sin(timeSec * 14);
+      ctx.scale(wingFlutter, 1);
+    } else if (kind === 'boss') {
+      const bossBreath = 1 + 0.04 * Math.sin(timeSec * 3.5);
+      ctx.scale(bossBreath, bossBreath);
+      if (bossId === 'thorn_carapace') ctx.filter = 'hue-rotate(-35deg) saturate(1.15)';
+      else if (bossId === 'plague_wind') ctx.filter = 'hue-rotate(-110deg) brightness(1.08)';
+      else if (bossId === 'shield_breaker') ctx.filter = 'hue-rotate(125deg) saturate(1.2)';
     }
 
-    // Pulsing hive nucleus
+    const drawSide =
+      kind === 'boss'
+        ? s * 1.15
+        : kind === 'wisp'
+        ? s * 1.06
+        : kind === 'warden' || kind === 'hive' || kind === 'thorn'
+        ? s * 1.02
+        : s * 0.96;
+    ctx.drawImage(enemySprite, -drawSide / 2, -drawSide / 2, drawSide, drawSide);
+    ctx.restore();
+
+    // Active Cyan Energy Shield Dome around Aegis Scarab (warden)
+    if (kind === 'warden' && (shield || 0) > 0) {
+      const shieldPulse = 0.65 + 0.35 * Math.sin(timeSec * 5);
+      ctx.save();
+      ctx.strokeStyle = `rgba(34, 211, 238, ${shieldPulse})`;
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else {
+    // Fallback inked organic silhouette while image assets initialize
+    ctx.fillStyle =
+      kind === 'husk'
+        ? '#9F1239'
+        : kind === 'wisp'
+        ? '#0891B2'
+        : kind === 'warden'
+        ? '#0F766E'
+        : kind === 'hive'
+        ? '#4A044E'
+        : '#6B21A8';
+    ctx.strokeStyle = '#090D14';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(0, s * 0.04, s * 0.17 * pulse, 0, Math.PI * 2);
-    ctx.fillStyle = '#A855F7';
+    ctx.arc(0, 0, s * 0.3, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#FAF5FF';
-    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
+
+  // Crisp outlined HP numeral (never obscured by bright body highlights)
+  ctx.font = `900 ${Math.max(10, Math.round(cellSize * 0.25))}px "JetBrains Mono", monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const hpY = kind === 'boss' ? s * 0.22 : s * 0.02;
+  ctx.strokeStyle = '#090D16';
+  ctx.lineWidth = 3.2;
+  ctx.strokeText(`${hp}`, 0, hpY);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(`${hp}`, 0, hpY);
+
+  // Slowed aura
+  if (slowed && !stunned && !frozen) {
+    ctx.save();
+    ctx.strokeStyle = '#818CF8';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 0.4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Stun / Freeze badge
+  if (stunned || frozen) {
+    ctx.strokeStyle = '#38BDF8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 0.38, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Inked dark-stone framed HP & Shield bars above enemy
+  const barW = cellSize * 0.68;
+  const barH = 4;
+  ctx.fillStyle = '#090D14';
+  roundRectPath(ctx, -barW / 2 - 1.2, -cellSize * 0.42 - 1.2, barW + 2.4, barH + 2.4, 2);
+  ctx.fill();
+  ctx.strokeStyle = '#44403C';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+  ctx.fillStyle = kind === 'boss' ? '#F43F5E' : kind === 'wisp' ? '#22D3EE' : '#C084FC';
+  roundRectPath(
+    ctx,
+    -barW / 2,
+    -cellSize * 0.42,
+    barW * Math.max(0, Math.min(1, hp / Math.max(1, maxHp))),
+    barH,
+    1.2
+  );
+  ctx.fill();
+
+  // Energy Shield bar above HP bar for Shielded enemies (e.g. Aegis Beetle)
+  if ((maxShield || 0) > 0 && (shield || 0) > 0) {
+    const shRatio = Math.max(0, Math.min(1, (shield || 0) / Math.max(1, maxShield || 1)));
+    ctx.fillStyle = '#090D14';
+    roundRectPath(ctx, -barW / 2 - 1, -cellSize * 0.42 - 5.5, barW + 2, 3.6, 1.5);
+    ctx.fill();
+    ctx.fillStyle = '#38BDF8';
+    roundRectPath(ctx, -barW / 2, -cellSize * 0.42 - 5, barW * shRatio, 2.6, 1);
+    ctx.fill();
+  }
+
+  // Focus Fire Crosshair Reticle
+  if (isFocused) {
+    const pulse = 0.7 + 0.3 * Math.sin(timeSec * 8);
+    const rOuter = cellSize * 0.46;
+    const arm = cellSize * 0.16;
+    ctx.save();
+    ctx.strokeStyle = `rgba(251, 191, 36, ${pulse})`;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-rOuter, -rOuter + arm);
+    ctx.lineTo(-rOuter, -rOuter);
+    ctx.lineTo(-rOuter + arm, -rOuter);
+
+    ctx.moveTo(rOuter - arm, -rOuter);
+    ctx.lineTo(rOuter, -rOuter);
+    ctx.lineTo(rOuter, -rOuter + arm);
+
+    ctx.moveTo(-rOuter, rOuter - arm);
+    ctx.lineTo(-rOuter, rOuter);
+    ctx.lineTo(-rOuter + arm, rOuter);
+
+    ctx.moveTo(rOuter - arm, rOuter);
+    ctx.lineTo(rOuter, rOuter);
+    ctx.lineTo(rOuter, rOuter - arm);
     ctx.stroke();
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `800 ${Math.max(11, Math.round(cellSize * 0.29))}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(hp), 0, s * 0.05);
+    ctx.rotate(timeSec * 2.4);
+    ctx.strokeStyle = `rgba(244, 63, 94, ${pulse})`;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 0, cellSize * 0.42, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   ctx.restore();
@@ -1915,29 +1880,22 @@ function drawBlightSilhouette(
 export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, BattlefieldCanvasProps>(
   (
     {
+      run,
+      wavePhase,
       board,
       terrain,
       core,
+      predictedPaths,
+      spawnQueue,
       hoverCoord,
-      activeTile,
-      previewEval,
-      threatCoords,
-      strikeCoords,
+      dragCandidate,
+      selectedBoardCoord,
+      inspectedCoord,
       bombTargeting,
       bombHover,
-      swapMode,
-      swapSource,
-      hasWallAnchor,
-      hasSolarEcho,
-      hasCrossBomb,
-      purgeCounter,
-      pulseRange,
-      blightDanger,
-      isDraggingTile,
-      language,
+      battleSpeed = 1,
       onCellClick,
-      onPlaceWithDirection,
-      onRotateTileTo,
+      onBoardUnitDragStart,
       onBoardPointerMove,
       onBoardPointerLeave,
     },
@@ -1945,148 +1903,69 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
   ) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const geomRef = useRef<BoardGeometry>({ size: 360, pad: 10, boardPx: 340, cellSize: 48.5 });
+    const geomRef = useRef<BoardGeometry>({ size: 560, pad: 14, boardPx: 532, cellSize: 59 });
 
-    // Latest props stored in ref for zero-lag requestAnimationFrame access
+    const beamsRef = useRef<ActiveBeam[]>([]);
+    const explosionsRef = useRef<ActiveExplosion[]>([]);
+    const pushesRef = useRef<ActivePush[]>([]);
+    const floatsRef = useRef<ActiveFloat[]>([]);
+    const particlesRef = useRef<Particle[]>([]);
+    const unitPulsesRef = useRef<Map<string, ActiveUnitPulse>>(new Map());
+    const enemyTweensRef = useRef<
+      Map<
+        string,
+        {
+          fromR: number;
+          fromC: number;
+          toR: number;
+          toC: number;
+          startAt: number;
+          durationMs: number;
+          emergeStart?: number;
+          emergeDur?: number;
+        }
+      >
+    >(new Map());
+    const pointerDownRef = useRef<{
+      r: number;
+      c: number;
+      x: number;
+      y: number;
+      isTouch: boolean;
+      moved: boolean;
+    } | null>(null);
+
     const propsRef = useRef({
+      run,
+      wavePhase,
       board,
       terrain,
       core,
+      predictedPaths,
+      spawnQueue,
       hoverCoord,
-      activeTile,
-      previewEval,
-      threatCoords,
-      strikeCoords,
+      dragCandidate,
+      selectedBoardCoord,
+      inspectedCoord,
       bombTargeting,
       bombHover,
-      swapMode,
-      swapSource,
-      hasWallAnchor,
-      hasSolarEcho,
-      hasCrossBomb,
-      purgeCounter,
-      pulseRange,
-      blightDanger,
-      isDraggingTile,
-      language,
+      battleSpeed,
     });
     propsRef.current = {
+      run,
+      wavePhase,
       board,
       terrain,
       core,
+      predictedPaths,
+      spawnQueue,
       hoverCoord,
-      activeTile,
-      previewEval,
-      threatCoords,
-      strikeCoords,
+      dragCandidate,
+      selectedBoardCoord,
+      inspectedCoord,
       bombTargeting,
       bombHover,
-      swapMode,
-      swapSource,
-      hasWallAnchor,
-      hasSolarEcho,
-      hasCrossBomb,
-      purgeCounter,
-      pulseRange,
-      blightDanger,
-      isDraggingTile,
-      language,
-    };
-
-    const particlesRef = useRef<CanvasParticle[]>([]);
-    const scorchRef = useRef<ScorchDecal[]>([]);
-    const floatTextsRef = useRef<CanvasFloatText[]>([]);
-    const activeSeqRef = useRef<ActiveSequence | null>(null);
-    const swipeAimRef = useRef<SwipeAimState | null>(null);
-    const swipePreviewDirRef = useRef<Direction | null>(null);
-    const reducedMotionRef = useRef<boolean>(false);
-    // Micro board shake used by the Ram Titan wall-crush impact beat
-    const boardShakeRef = useRef<{ amp: number; durationMs: number; startedAt: number } | null>(
-      null
-    );
-
-    useEffect(() => {
-      if (typeof window !== 'undefined' && window.matchMedia) {
-        reducedMotionRef.current = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      }
-    }, []);
-
-    const spawnBurstParticles = (
-      coords: Coord[],
-      colors: Record<string, BlockColor>,
-      intensity: 'normal' | 'bomb' = 'normal'
-    ) => {
-      if (reducedMotionRef.current) return;
-      const geom = geomRef.current;
-      const countPerCell = intensity === 'bomb' ? 14 : 9;
-      for (const pt of coords) {
-        const { x: cx, y: cy } = getCellCenter(geom, pt.r, pt.c);
-        const cKey = `${pt.r},${pt.c}`;
-        const palette =
-          colors[cKey] === 'red' || intensity === 'bomb'
-            ? ['#FB7185', '#F97316', '#FDE047', '#C084FC']
-            : ['#A855F7', '#E879F9', '#38BDF8', '#4ADE80'];
-        for (let i = 0; i < countPerCell; i += 1) {
-          const angle = Math.random() * Math.PI * 2;
-          const speed = (intensity === 'bomb' ? 95 : 65) + Math.random() * 115;
-          particlesRef.current.push({
-            x: cx + (Math.random() - 0.5) * geom.cellSize * 0.35,
-            y: cy + (Math.random() - 0.5) * geom.cellSize * 0.35,
-            vx: Math.cos(angle) * speed,
-            vy: Math.sin(angle) * speed - 24,
-            radius: (intensity === 'bomb' ? 3.8 : 2.8) + Math.random() * 2.4,
-            color: palette[i % palette.length],
-            alpha: 1,
-            life: 0,
-            maxLife: 0.36 + Math.random() * 0.22,
-            gravity: 220,
-          });
-        }
-      }
-    };
-
-    const spawnSparkBurst = (x: number, y: number) => {
-      if (reducedMotionRef.current) return;
-      // Hot metallic wall-crush sparks: fast, bright, short lived
-      const palette = ['#FDE047', '#F97316', '#FFF7ED', '#FACC15', '#FB923C'];
-      for (let i = 0; i < 20; i += 1) {
-        const angle = Math.random() * Math.PI * 2;
-        const speed = 130 + Math.random() * 190;
-        particlesRef.current.push({
-          x,
-          y,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - 60,
-          radius: 1.4 + Math.random() * 2,
-          color: palette[i % palette.length],
-          alpha: 1,
-          life: 0,
-          maxLife: 0.22 + Math.random() * 0.2,
-          gravity: 340,
-        });
-      }
-    };
-
-    const spawnSlideDust = (x: number, y: number) => {
-      if (reducedMotionRef.current) return;
-      // Soft debris puffs kicked up when a pushed target lands on its target cell
-      const palette = ['#94A3B8', '#CBD5E1', '#64748B'];
-      for (let i = 0; i < 7; i += 1) {
-        const angle = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.6;
-        const speed = 40 + Math.random() * 70;
-        particlesRef.current.push({
-          x: x + (Math.random() - 0.5) * 14,
-          y: y + 8,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed,
-          radius: 1.8 + Math.random() * 2.2,
-          color: palette[i % palette.length],
-          alpha: 0.9,
-          life: 0,
-          maxLife: 0.3 + Math.random() * 0.18,
-          gravity: 260,
-        });
-      }
+      battleSpeed,
     };
 
     const clientToGridCoord = (clientX: number, clientY: number, isTouch: boolean): Coord | null => {
@@ -2094,9 +1973,9 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
       if (!canvas) return null;
       const rect = canvas.getBoundingClientRect();
       const geom = geomRef.current;
-      const liftY = isTouch ? 48 : 0;
-      const localX = ((clientX - rect.left) / Math.max(1, rect.width)) * geom.size;
-      const localY = ((clientY - liftY - rect.top) / Math.max(1, rect.height)) * geom.size;
+      const touchOffset = isTouch && dragCandidate ? -28 : 0;
+      const localX = clientX - rect.left;
+      const localY = clientY - rect.top + touchOffset;
       const c = Math.floor((localX - geom.pad) / geom.cellSize);
       const r = Math.floor((localY - geom.pad) / geom.cellSize);
       if (!inBounds(r, c)) return null;
@@ -2104,135 +1983,162 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
     };
 
     useImperativeHandle(ref, () => ({
-      playCombatSequence: (payload: CombatAnimPayload) => {
-        if (reducedMotionRef.current) {
-          return;
-        }
-        const hasSpread = Boolean(
-          payload.turnEndSummary &&
-            (payload.turnEndSummary.infectedCoords.length > 0 ||
-              payload.turnEndSummary.blockedCoords.length > 0 ||
-              payload.turnEndSummary.gravityShifted)
-        );
+      emitBeatFx: ({ beams, explosions, pushes, floats, killedCoords }) => {
         const now = performance.now();
-        for (const bc of payload.blastCenters) {
-          scorchRef.current.push({
-            r: bc.r,
-            c: bc.c,
+        const geom = geomRef.current;
+
+        const spawnBurst = (
+          x: number,
+          y: number,
+          color: string,
+          count: number,
+          spdMin: number,
+          spdMax: number,
+          sizeMin: number,
+          sizeMax: number,
+          maxLife: number
+        ) => {
+          for (let i = 0; i < count; i += 1) {
+            const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+            const spd = spdMin + Math.random() * (spdMax - spdMin);
+            particlesRef.current.push({
+              x,
+              y,
+              vx: Math.cos(a) * spd,
+              vy: Math.sin(a) * spd,
+              r: sizeMin + Math.random() * (sizeMax - sizeMin),
+              color,
+              life: 0,
+              maxLife,
+              drag: 0.93,
+            });
+          }
+        };
+
+        for (const b of beams) {
+          const durationMs =
+            b.kind === 'mortar'
+              ? 360
+              : b.kind === 'orbital'
+              ? 440
+              : b.kind === 'boss_skill'
+              ? 380
+              : b.kind === 'flank'
+              ? 340
+              : 320;
+          beamsRef.current.push({ ...b, createdAt: now, durationMs });
+
+          // Record unit recoil & muzzle glow for turret-originated beams
+          if (b.kind === 'pulse' || b.kind === 'mortar' || b.kind === 'flank') {
+            const dxRaw = b.to.c - b.from.c;
+            const dyRaw = b.to.r - b.from.r;
+            const len = Math.hypot(dxRaw, dyRaw) || 1;
+            unitPulsesRef.current.set(`${b.from.r},${b.from.c}`, {
+              createdAt: now,
+              durationMs: 240,
+              dx: dxRaw / len,
+              dy: dyRaw / len,
+              color: b.color,
+            });
+          }
+
+          // Impact sparks on hit targets (skip mortar here; mortar spawns sparks upon detonation)
+          if (b.kind !== 'mortar' && b.hits && b.hits.length > 0) {
+            for (const ht of b.hits) {
+              const hpPt = getCellCenter(geom, ht.r, ht.c);
+              spawnBurst(
+                hpPt.x,
+                hpPt.y,
+                b.kind === 'flank' ? '#86EFAC' : '#BAE6FD',
+                4,
+                1.0,
+                2.5,
+                1.4,
+                2.4,
+                14
+              );
+            }
+          }
+
+          if (b.kind === 'mortar') {
+            const muzzle = getCellCenter(geom, b.from.r, b.from.c);
+            spawnBurst(muzzle.x, muzzle.y, '#FDBA74', 5, 0.8, 1.8, 1.8, 3.0, 14);
+          }
+        }
+
+        for (const p of pushes) {
+          pushesRef.current.push({ ...p, createdAt: now, durationMs: 380 });
+          const dxRaw = (p.to.c !== p.unitCoord.c ? p.to.c : p.from.c) - p.unitCoord.c;
+          const dyRaw = (p.to.r !== p.unitCoord.r ? p.to.r : p.from.r) - p.unitCoord.r;
+          const len = Math.hypot(dxRaw, dyRaw) || 1;
+          unitPulsesRef.current.set(`${p.unitCoord.r},${p.unitCoord.c}`, {
             createdAt: now,
-            durationMs: 3600,
+            durationMs: 260,
+            dx: dxRaw / len,
+            dy: dyRaw / len,
+            color: '#FACC15',
+          });
+
+          const impact = getCellCenter(geom, p.to.r, p.to.c);
+          if (p.isCrush) {
+            spawnBurst(impact.x, impact.y, '#FDE047', 10, 1.6, 3.6, 2.0, 3.8, 20);
+          } else {
+            spawnBurst(impact.x, impact.y, '#FBBF24', 5, 0.9, 2.0, 1.5, 2.5, 14);
+          }
+        }
+
+        for (const ex of explosions) {
+          const delayMs = ex.kind === 'mortar' ? 145 : 0;
+          const durationMs =
+            ex.kind === 'shockwave' ? 460 : ex.kind === 'barrel' ? 420 : 380;
+          explosionsRef.current.push({
+            ...ex,
+            createdAt: now,
+            durationMs,
+            delayMs,
+            particlesSpawned: false,
           });
         }
-        const spreadSources = payload.turnEndSummary
-          ? findSpreadSources(payload.preBoard, payload.turnEndSummary.infectedCoords)
-          : [];
 
-        // Per-unit ACTION timing: the Ram Titan gets a longer window so the
-        // "push slide" and the "wall crush impact" read as two distinct beats,
-        // decoupled from the (instant) logic settlement.
-        const isRam = payload.unitType === 'ram';
-        const actionMs = isRam ? (payload.ramStep?.hasCrush ? 540 : 480) : 260;
-        const settleMs = isRam ? 220 : 190;
+        for (const fl of floats) {
+          floatsRef.current.push({ ...fl, createdAt: now, durationMs: 650 });
+        }
 
-        activeSeqRef.current = {
-          kind: 'combat',
-          startTime: now,
-          actionMs,
-          settleMs,
-          spreadMs: hasSpread ? 380 : 0,
-          payload,
-          spreadSources,
-          particlesSpawned: false,
-          spreadParticlesSpawned: false,
-          crushFxTriggered: false,
-          pushDustTriggered: false,
-          crushNumbersSpawned: false,
-        };
+        for (const pt of killedCoords) {
+          const center = getCellCenter(geom, pt.r, pt.c);
+          spawnBurst(center.x, center.y, '#C084FC', 9, 1.2, 2.6, 2.0, 3.6, 20);
+        }
       },
-      playSpreadSequence: (preBoard: Board, postBoard: Board, summary: TurnEndSummary) => {
-        if (reducedMotionRef.current) return;
-        const spreadSources = findSpreadSources(preBoard, summary.infectedCoords);
-        activeSeqRef.current = {
-          kind: 'spread',
-          startTime: performance.now(),
-          actionMs: 0,
-          settleMs: 0,
-          spreadMs: 380,
-          spreadPreBoard: preBoard,
-          spreadPostBoard: postBoard,
-          spreadSummary: summary,
-          spreadSources,
-          particlesSpawned: true,
-          spreadParticlesSpawned: false,
-          crushFxTriggered: true,
-          pushDustTriggered: true,
-          crushNumbersSpawned: true,
-        };
-      },
-      burstCells: spawnBurstParticles,
       clientToGridCoord,
     }));
 
-    // ResizeObserver for sharp Retina/DPR backing store
     useEffect(() => {
+      ensureSpriteAssetsLoaded();
       const container = containerRef.current;
       const canvas = canvasRef.current;
       if (!container || !canvas) return;
 
       const updateSize = () => {
-        const rect = container.getBoundingClientRect();
-        const size = Math.max(240, Math.round(rect.width));
-        const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
-        canvas.width = Math.round(size * dpr);
-        canvas.height = Math.round(size * dpr);
-        canvas.style.width = `${size}px`;
-        canvas.style.height = `${size}px`;
-        const pad = Math.max(10, Math.round(size * 0.026));
-        const boardPx = size - pad * 2;
-        geomRef.current = {
-          size,
-          pad,
-          boardPx,
-          cellSize: boardPx / GRID_SIZE,
-        };
+        const w = Math.max(260, Math.floor(container.clientWidth));
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        canvas.width = w * dpr;
+        canvas.height = w * dpr;
+        canvas.style.width = `${w}px`;
+        canvas.style.height = `${w}px`;
+        const pad = Math.max(10, Math.round(w * 0.028));
+        const boardPx = w - pad * 2;
+        geomRef.current = { size: w, pad, boardPx, cellSize: boardPx / GRID_SIZE };
       };
 
       updateSize();
       const ro = new ResizeObserver(updateSize);
       ro.observe(container);
-      window.addEventListener('resize', updateSize);
-      return () => {
-        ro.disconnect();
-        window.removeEventListener('resize', updateSize);
-      };
+      return () => ro.disconnect();
     }, []);
 
-    // Preview computation memoized cleanly for non-drag & drag hovers
-    const previewFlankBeams = useMemo(() => {
-      if (!activeTile || !hoverCoord || activeTile.unitType !== 'flank') return [];
-      if (!canPlaceTileAt(board, hoverCoord.r, hoverCoord.c, core)) return [];
-      return computeFlankBeams(board, hoverCoord.r, hoverCoord.c, hasWallAnchor);
-    }, [activeTile, board, core, hasWallAnchor, hoverCoord]);
-
-    const previewRamStep = useMemo(() => {
-      if (!activeTile || !hoverCoord || activeTile.unitType !== 'ram') return null;
-      if (!canPlaceTileAt(board, hoverCoord.r, hoverCoord.c, core)) return null;
-      return computeRamStep(board, hoverCoord.r, hoverCoord.c, activeTile.direction, hasSolarEcho, core);
-    }, [activeTile, board, core, hasSolarEcho, hoverCoord]);
-
-    const previewAuxRef = useRef({ previewFlankBeams, previewRamStep });
-    previewAuxRef.current = { previewFlankBeams, previewRamStep };
-
-    // Unified 60fps requestAnimationFrame Canvas 2D Render Loop
     useEffect(() => {
       let rafId = 0;
-      let lastFrameMs = performance.now();
-
       const render = (now: number) => {
-        const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000));
-        lastFrameMs = now;
-        const timeSec = now / 1000;
-
         const canvas = canvasRef.current;
         if (!canvas) {
           rafId = requestAnimationFrame(render);
@@ -2243,920 +2149,1117 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
           rafId = requestAnimationFrame(render);
           return;
         }
-
-        const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
-        const geom = geomRef.current;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const geom = geomRef.current;
+        const {
+          run: curRun,
+          wavePhase: curWavePhase,
+          board: curBoard,
+          terrain: curTerrain,
+          core: curCore,
+          predictedPaths: curPaths,
+          spawnQueue: curQueue,
+          hoverCoord: curHover,
+          dragCandidate: curDrag,
+          selectedBoardCoord: curSel,
+          inspectedCoord: curInspected,
+          bombTargeting: curBombMode,
+          bombHover: curBombHover,
+          battleSpeed: curBattleSpeed,
+        } = propsRef.current;
+        const timeSec = now * 0.001;
+
         ctx.clearRect(0, 0, geom.size, geom.size);
 
-        // Micro board shake (Ram Titan wall-crush impact) applied to all layers
-        const shakeState = boardShakeRef.current;
-        if (shakeState) {
-          const shakeElapsed = now - shakeState.startedAt;
-          if (shakeElapsed >= shakeState.durationMs) {
-            boardShakeRef.current = null;
-          } else {
-            const decay = 1 - shakeElapsed / shakeState.durationMs;
-            const amp = shakeState.amp * 3.4 * decay;
-            ctx.translate(Math.sin(shakeElapsed * 0.11) * amp, Math.cos(shakeElapsed * 0.14) * amp * 0.55);
-          }
-        }
+        // 1. Continuous terrain battlefield & carved roads
+        drawChassis(ctx, geom, curTerrain, curBoard, curCore, curRun.stage, timeSec);
 
-        const p = propsRef.current;
-        const seq = activeSeqRef.current;
+        // 2. Continuous curved enemy canyon roadways & aerial Void Wisp paths
+        drawPredictedPaths(ctx, geom, curPaths, timeSec, curCore);
+        const airPaths = getPredictedAirPaths(curRun);
+        drawPredictedAirPaths(ctx, geom, airPaths, timeSec);
 
-        // Evaluate Animation State Machine
-        let animPhase: AnimMachinePhase = 'IDLE';
-        let actionProgress = 0;
-        let settleProgress = 0;
-        let spreadProgress = 0;
-        let renderBoard: Board = p.board;
-        let spreadSources: Array<{ from: Coord; to: Coord }> = [];
-        let spreadInfected: Coord[] = [];
-        let spreadBlocked: Coord[] = [];
-
-        if (seq) {
-          const elapsed = now - seq.startTime;
-          if (seq.kind === 'combat' && seq.payload) {
-            const totalMs = seq.actionMs + seq.settleMs + seq.spreadMs;
-            if (elapsed >= totalMs) {
-              activeSeqRef.current = null;
-            } else if (elapsed < seq.actionMs) {
-              animPhase = 'ACTION';
-              actionProgress = elapsed / seq.actionMs;
-              renderBoard = seq.payload.preBoard;
-
-              // Ram Titan one-shot beats, decoupled from the instant logic settlement:
-              // - PUSH: dust puffs when the sliding target lands on its target cell
-              // - WALL CRUSH: hot sparks + board micro shake at the impact instant
-              if (seq.payload.unitType === 'ram' && seq.payload.ramStep && seq.payload.direction) {
-                const delta = DIR_DELTAS[seq.payload.direction];
-                if (seq.payload.ramStep.hasCrush && !seq.crushFxTriggered && actionProgress >= 0.42) {
-                  seq.crushFxTriggered = true;
-                  const chain = seq.payload.ramStep.crushPoints;
-                  const last = chain[chain.length - 1];
-                  if (last) {
-                    const cp = getCellCenter(geom, last.r, last.c);
-                    spawnSparkBurst(cp.x + delta.dc * geom.cellSize * 0.46, cp.y + delta.dr * geom.cellSize * 0.46);
-                  }
-                  boardShakeRef.current = { amp: 1, durationMs: 210, startedAt: now };
-                }
-                if (
-                  !seq.payload.ramStep.hasCrush &&
-                  seq.payload.ramStep.pushed.length > 0 &&
-                  !seq.pushDustTriggered &&
-                  actionProgress >= 0.88
-                ) {
-                  seq.pushDustTriggered = true;
-                  for (const moved of seq.payload.ramStep.pushed) {
-                    const dest = getCellCenter(geom, moved.to.r, moved.to.c);
-                    spawnSlideDust(dest.x, dest.y);
-                  }
-                }
-              }
-            } else if (elapsed < seq.actionMs + seq.settleMs) {
-              animPhase = 'SETTLE';
-              settleProgress = (elapsed - seq.actionMs) / seq.settleMs;
-              renderBoard = seq.payload.preBoard;
-              if (!seq.particlesSpawned) {
-                seq.particlesSpawned = true;
-                const colors: Record<string, BlockColor> = {};
-                for (const pt of seq.payload.killCoords) {
-                  colors[`${pt.r},${pt.c}`] = 'red';
-                }
-                const isBoom =
-                  seq.payload.unitType === 'blast' ||
-                  seq.payload.unitType === 'orbital' ||
-                  seq.payload.blastCenters.length > 0;
-                spawnBurstParticles(seq.payload.killCoords, colors, isBoom ? 'bomb' : 'normal');
-                if (seq.payload.ramStep?.hasCrush) {
-                  spawnBurstParticles(seq.payload.ramStep.crushPoints, {}, 'normal');
-                }
-                if (seq.payload.totalPoints > 0) {
-                  const pts =
-                    seq.payload.killCoords.length > 0
-                      ? seq.payload.killCoords
-                      : seq.payload.damageCoords;
-                  const avgR =
-                    pts.length > 0
-                      ? pts.reduce((a, v) => a + v.r, 0) / pts.length
-                      : seq.payload.origin.r;
-                  const avgC =
-                    pts.length > 0
-                      ? pts.reduce((a, v) => a + v.c, 0) / pts.length
-                      : seq.payload.origin.c;
-                  const center = getCellCenter(geom, avgR, avgC);
-                  floatTextsRef.current.push({
-                    x: Math.max(46, Math.min(geom.size - 46, center.x)),
-                    y: Math.max(36, center.y - geom.cellSize * 0.25),
-                    text: `+${seq.payload.totalPoints.toLocaleString()}`,
-                    subText: seq.payload.fullPurgeTriggered
-                      ? 'FULL PURGE!'
-                      : seq.payload.wallCrushCount > 0
-                      ? 'WALL CRUSH!'
-                      : undefined,
-                    color: seq.payload.fullPurgeTriggered
-                      ? '#4ADE80'
-                      : seq.payload.wallCrushCount > 0
-                      ? '#FACC15'
-                      : '#38BDF8',
-                    createdAt: now,
-                    durationMs: 920,
-                  });
-                }
-              }
-
-              // Wall-crush damage numbers over surviving crushed Blight cells
-              if (
-                seq.payload.unitType === 'ram' &&
-                seq.payload.ramStep?.hasCrush &&
-                seq.payload.crushDamage &&
-                !seq.crushNumbersSpawned
-              ) {
-                seq.crushNumbersSpawned = true;
-                for (const d of seq.payload.damageCoords) {
-                  const cell = seq.payload.preBoard[d.r]?.[d.c];
-                  if (cell?.faction !== 'blight') continue;
-                  const dc2 = getCellCenter(geom, d.r, d.c);
-                  floatTextsRef.current.push({
-                    x: dc2.x,
-                    y: dc2.y - geom.cellSize * 0.18,
-                    text: `-${seq.payload.crushDamage}`,
-                    color: '#FDBA74',
-                    createdAt: now,
-                    durationMs: 760,
-                    small: true,
-                  });
-                }
-              }
-            } else {
-              animPhase = 'SPREAD';
-              spreadProgress = (elapsed - seq.actionMs - seq.settleMs) / Math.max(1, seq.spreadMs);
-              renderBoard = spreadProgress > 0.85 ? p.board : seq.payload.postBoard;
-              spreadSources = seq.spreadSources;
-              spreadInfected = seq.payload.turnEndSummary?.infectedCoords ?? [];
-              spreadBlocked = seq.payload.turnEndSummary?.blockedCoords ?? [];
-            }
-          } else if (seq.kind === 'spread' && seq.spreadPreBoard && seq.spreadSummary) {
-            if (elapsed >= seq.spreadMs) {
-              activeSeqRef.current = null;
-            } else {
-              animPhase = 'SPREAD';
-              spreadProgress = elapsed / Math.max(1, seq.spreadMs);
-              renderBoard = spreadProgress > 0.85 ? p.board : seq.spreadPreBoard;
-              spreadSources = seq.spreadSources;
-              spreadInfected = seq.spreadSummary.infectedCoords;
-              spreadBlocked = seq.spreadSummary.blockedCoords;
-            }
-          }
-        }
-
-        // Update particles & scorch decals
-        particlesRef.current = particlesRef.current.filter((pt) => {
-          pt.life += dt;
-          if (pt.life >= pt.maxLife) return false;
-          pt.vy += pt.gravity * dt;
-          pt.x += pt.vx * dt;
-          pt.y += pt.vy * dt;
-          pt.alpha = Math.max(0, 1 - pt.life / pt.maxLife);
-          return true;
-        });
-
-        scorchRef.current = scorchRef.current.filter(
-          (dec) => now - dec.createdAt < dec.durationMs
+        // 3. Persistent Flank Sentinel electric conduits (ambient rails + energy beads)
+        const flankLinks = computeFlankLinks(
+          curBoard,
+          curCore,
+          curRun.relics.includes('wall_anchor'),
+          curRun.unitLevels
         );
-        floatTextsRef.current = floatTextsRef.current.filter(
-          (ft) => now - ft.createdAt < ft.durationMs
-        );
-
-        // ===========================================================
-        // DRAW LAYER 1: CHASSIS & GROUND LANDMARKS
-        // ===========================================================
-        drawLayer1Chassis(ctx, geom, p.terrain, p.hasCrossBomb, p.purgeCounter, timeSec);
-
-        // ===========================================================
-        // DRAW LAYER 2: BLIGHT CORRUPTION & THREAT WARNINGS
-        // ===========================================================
-        drawLayer2BlightAndThreats(
-          ctx,
-          geom,
-          renderBoard,
-          p.threatCoords,
-          p.strikeCoords,
-          p.blightDanger,
-          animPhase,
-          spreadProgress,
-          spreadSources,
-          spreadInfected,
-          spreadBlocked,
-          timeSec
-        );
-
-        // Core Beacon sits above the ground stains but beneath the units
-        drawCoreBeacon(ctx, geom, p.core, timeSec);
-
-        // Persistent ground scorch craters (between floor and entities)
-        for (const dec of scorchRef.current) {
-          const decAlpha = 1 - (now - dec.createdAt) / dec.durationMs;
-          const { x: sx, y: sy } = getCellCenter(geom, dec.r, dec.c);
-          const grad = ctx.createRadialGradient(sx, sy, 2, sx, sy, geom.cellSize * 1.45);
-          grad.addColorStop(0, `rgba(15, 6, 4, ${0.58 * decAlpha})`);
-          grad.addColorStop(0.55, `rgba(124, 45, 18, ${0.26 * decAlpha})`);
-          grad.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(sx, sy, geom.cellSize * 1.45, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // ===========================================================
-        // DRAW LAYER 3: ROW-SORTED ENTITIES (r = 0..6, c = 0..6)
-        // ===========================================================
-        const payload = seq?.kind === 'combat' ? seq.payload : undefined;
-        const pushedFromSet = new Set<string>();
-        const killSet = new Set<string>();
-        const dmgSet = new Set<string>();
-
-        if (payload && (animPhase === 'ACTION' || animPhase === 'SETTLE')) {
-          if (payload.ramStep) {
-            for (const m of payload.ramStep.pushed) {
-              pushedFromSet.add(`${m.from.r},${m.from.c}`);
-            }
-          }
-          for (const k of payload.killCoords) killSet.add(`${k.r},${k.c}`);
-          for (const d of payload.damageCoords) dmgSet.add(`${d.r},${d.c}`);
-        }
-
-        // Swap-mode eligible neighbors
-        const swapEligibleSet = new Set<string>();
-        if (p.swapMode && p.swapSource) {
-          for (const d of ORTHO_DIRS) {
-            const nr = p.swapSource.r + d.dr;
-            const nc = p.swapSource.c + d.dc;
-            if (inBounds(nr, nc) && canSwapCells(p.board, p.swapSource, { r: nr, c: nc }, p.core)) {
-              swapEligibleSet.add(`${nr},${nc}`);
-            }
-          }
-        }
-
-        for (let r = 0; r < GRID_SIZE; r += 1) {
-          for (let c = 0; c < GRID_SIZE; c += 1) {
-            const key = `${r},${c}`;
-            const { x: cx, y: cy } = getCellCenter(geom, r, c);
-
-            // Swap source / neighbor rings
-            if (p.swapMode && p.swapSource?.r === r && p.swapSource?.c === c) {
-              ctx.strokeStyle = '#38BDF8';
-              ctx.lineWidth = 2.4;
-              ctx.strokeRect(
-                geom.pad + c * geom.cellSize + 2,
-                geom.pad + r * geom.cellSize + 2,
-                geom.cellSize - 4,
-                geom.cellSize - 4
-              );
-            } else if (swapEligibleSet.has(key)) {
-              ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
-              ctx.fillRect(
-                geom.pad + c * geom.cellSize + 2,
-                geom.pad + r * geom.cellSize + 2,
-                geom.cellSize - 4,
-                geom.cellSize - 4
-              );
-              ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
-              ctx.lineWidth = 1.4;
-              ctx.strokeRect(
-                geom.pad + c * geom.cellSize + 2,
-                geom.pad + r * geom.cellSize + 2,
-                geom.cellSize - 4,
-                geom.cellSize - 4
-              );
-            }
-
-            // Skip cells actively sliding in ACTION/SETTLE (drawn below)
-            if (pushedFromSet.has(key)) continue;
-
-            const cell = renderBoard[r]?.[c];
-            if (!cell) continue;
-
-            let scale = 1;
-            let alpha = 1;
-            let shakeX = 0;
-            let hitFlash = 0;
-
-            if (animPhase === 'SETTLE' && killSet.has(key)) {
-              scale = Math.max(0.05, 1 - easeOutCubic(settleProgress) * 0.9);
-              alpha = Math.max(0, 1 - settleProgress * 1.15);
-              hitFlash = 1;
-            } else if (animPhase === 'SETTLE' && dmgSet.has(key)) {
-              shakeX = Math.sin(settleProgress * Math.PI * 6) * 4 * (1 - settleProgress);
-              hitFlash = 1 - settleProgress;
-            } else if (animPhase === 'SPREAD' && spreadInfected.some((pt) => pt.r === r && pt.c === c)) {
-              scale = easeOutBack(Math.min(1, Math.max(0, (spreadProgress - 0.65) / 0.35)));
-            }
-
-            if (cell.faction === 'rock') {
-              drawRockBoulder(ctx, cx + shakeX, cy, geom.cellSize, timeSec, r, c);
-            } else if (cell.faction === 'unit' && cell.unitType) {
-              drawUnitSilhouette(
-                ctx,
-                cx + shakeX,
-                cy,
-                geom.cellSize,
-                cell.unitType,
-                cell.direction || 'right',
-                cell.shieldHp || 0,
-                cell.maxShield || 2,
-                cell.enchant,
-                alpha,
-                0,
-                timeSec
-              );
-              // Elite rank pips from merging same-type units
-              if (cell.rank && cell.rank > 1) {
-                const pips = cell.rank - 1;
-                for (let pi = 0; pi < pips; pi += 1) {
-                  const px = cx + (pi - (pips - 1) / 2) * geom.cellSize * 0.16;
-                  const py = cy - geom.cellSize * 0.34;
-                  ctx.beginPath();
-                  ctx.arc(px, py, geom.cellSize * 0.05, 0, Math.PI * 2);
-                  ctx.fillStyle = '#FACC15';
-                  ctx.fill();
-                  ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
-                  ctx.lineWidth = 1;
-                  ctx.stroke();
-                }
-              }
-            } else {
-              drawBlightSilhouette(
-                ctx,
-                cx + shakeX,
-                cy,
-                geom.cellSize,
-                cell,
-                scale,
-                alpha,
-                hitFlash,
-                timeSec
-              );
-            }
-          }
-        }
-
-        // Draw newly deployed unit & pushed sliding units during ACTION / SETTLE
-        if (payload && (animPhase === 'ACTION' || animPhase === 'SETTLE')) {
-          if (payload.unitType !== 'orbital') {
-            const originCenter = getCellCenter(geom, payload.origin.r, payload.origin.c);
-            const dropScale =
-              animPhase === 'ACTION' ? easeOutBack(Math.min(1, actionProgress * 1.9)) : 1;
-            // Ram Titan thrust: distinct push (lunge & release) vs crush (lunge & recoil) curves
-            const thrust =
-              payload.unitType === 'ram' && animPhase === 'ACTION'
-                ? payload.ramStep?.hasCrush
-                  ? ramCrushThrust(actionProgress)
-                  : ramPushThrust(actionProgress)
-                : 0;
-            const fadeOutBlast =
-              payload.unitType === 'blast' && animPhase === 'SETTLE'
-                ? Math.max(0, 1 - settleProgress * 2)
-                : 1;
-
-            if (fadeOutBlast > 0.02) {
-              drawUnitSilhouette(
-                ctx,
-                originCenter.x,
-                originCenter.y,
-                geom.cellSize * dropScale,
-                payload.unitType,
-                payload.direction || 'right',
-                2,
-                2,
-                payload.enchant,
-                fadeOutBlast,
-                thrust,
-                timeSec
-              );
-            }
-          }
-
-          if (payload.ramStep && payload.ramStep.pushed.length > 0) {
-            for (const [mIdx, moved] of payload.ramStep.pushed.entries()) {
-              const fromPt = getCellCenter(geom, moved.from.r, moved.from.c);
-              const toPt = getCellCenter(geom, moved.to.r, moved.to.c);
-              // Push slide runs on its own beat: starts after the ram lunge
-              // (30% into ACTION) with per-chain-index stagger, lands ~88%.
-              const slideT =
-                animPhase === 'ACTION'
-                  ? easeOutCubic(clamp01((actionProgress - 0.3 - mIdx * 0.06) / 0.55))
-                  : 1;
-              const mx = fromPt.x + (toPt.x - fromPt.x) * slideT;
-              const my = fromPt.y + (toPt.y - fromPt.y) * slideT;
-              const keyTo = `${moved.to.r},${moved.to.c}`;
-              const isKilled = animPhase === 'SETTLE' && killSet.has(keyTo);
-              const isDamaged = animPhase === 'SETTLE' && dmgSet.has(keyTo);
-              const shake = isDamaged
-                ? Math.sin(settleProgress * Math.PI * 6) * 4 * (1 - settleProgress)
-                : 0;
-              const sc = isKilled ? Math.max(0.05, 1 - settleProgress * 0.9) : 1;
-              const al = isKilled ? Math.max(0, 1 - settleProgress * 1.15) : 1;
-              if (moved.cell.faction === 'unit' && moved.cell.unitType) {
-                drawUnitSilhouette(
-                  ctx,
-                  mx,
-                  my,
-                  geom.cellSize,
-                  moved.cell.unitType,
-                  moved.cell.direction || 'right',
-                  moved.cell.shieldHp || 0,
-                  moved.cell.maxShield || 2,
-                  moved.cell.enchant,
-                  al,
-                  0,
-                  timeSec
-                );
-              } else {
-                drawBlightSilhouette(
-                  ctx,
-                  mx + shake,
-                  my,
-                  geom.cellSize,
-                  moved.cell,
-                  sc,
-                  al,
-                  isDamaged ? 1 - settleProgress : 0,
-                  timeSec
-                );
-              }
-            }
-          }
-        }
-
-        // ===========================================================
-        // DRAW LAYER 4: PREVIEW, COMBAT FX, PARTICLES & FLOATING TEXT
-        // ===========================================================
-
-        // 4A. Orbital Bomb Targeting Reticle
-        if (p.bombTargeting && p.bombHover) {
-          for (let dr = -1; dr <= 1; dr += 1) {
-            for (let dc = -1; dc <= 1; dc += 1) {
-              const nr = p.bombHover.r + dr;
-              const nc = p.bombHover.c + dc;
-              if (!inBounds(nr, nc)) continue;
-              const { x, y } = getCellTopLeft(geom, nr, nc);
-              ctx.fillStyle = 'rgba(244, 63, 94, 0.24)';
-              ctx.fillRect(x + 2, y + 2, geom.cellSize - 4, geom.cellSize - 4);
-              ctx.strokeStyle = '#FB7185';
-              ctx.lineWidth = 1.8;
-              ctx.strokeRect(x + 2, y + 2, geom.cellSize - 4, geom.cellSize - 4);
-            }
-          }
-        }
-
-        // 4B. Real-Time Placement Preview (hover or drag)
-        const hover = p.hoverCoord;
-        const tile = p.activeTile;
-        if (hover && tile && !p.bombTargeting && !p.swapMode && animPhase === 'IDLE') {
-          const valid = canPlaceTileAt(p.board, hover.r, hover.c, p.core);
-          const { x: hx, y: hy } = getCellTopLeft(geom, hover.r, hover.c);
-          const { x: hcx, y: hcy } = getCellCenter(geom, hover.r, hover.c);
-
-          if (!valid) {
-            ctx.fillStyle = 'rgba(225, 29, 72, 0.26)';
-            ctx.fillRect(hx + 2, hy + 2, geom.cellSize - 4, geom.cellSize - 4);
-            ctx.strokeStyle = '#FB7185';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(hx + 8, hy + 8);
-            ctx.lineTo(hx + geom.cellSize - 8, hy + geom.cellSize - 8);
-            ctx.moveTo(hx + geom.cellSize - 8, hy + 8);
-            ctx.lineTo(hx + 8, hy + geom.cellSize - 8);
-            ctx.stroke();
-          } else {
-            const evalRes = p.previewEval;
-            const { previewFlankBeams: beams, previewRamStep: ramPrev } = previewAuxRef.current;
-
-            // Highlight target AoE cells
-            if (evalRes) {
-              for (const pt of evalRes.targetCoords) {
-                const { x: tx, y: ty } = getCellTopLeft(geom, pt.r, pt.c);
-                const isKill = evalRes.killCoords.some((k) => k.r === pt.r && k.c === pt.c);
-                const isDmg = evalRes.damageCoords.some((d) => d.r === pt.r && d.c === pt.c);
-
-                ctx.fillStyle = isKill
-                  ? 'rgba(34, 197, 94, 0.24)'
-                  : isDmg
-                  ? 'rgba(250, 204, 21, 0.22)'
-                  : 'rgba(56, 189, 248, 0.14)';
-                roundRectPath(ctx, tx + 2, ty + 2, geom.cellSize - 4, geom.cellSize - 4, 4);
-                ctx.fill();
-
-                ctx.strokeStyle = isKill ? '#4ADE80' : isDmg ? '#FACC15' : 'rgba(125, 211, 252, 0.55)';
-                ctx.lineWidth = isKill || isDmg ? 2 : 1.2;
-                ctx.stroke();
-              }
-            }
-
-            // Flank Preview Pincer Beams
-            if (tile.unitType === 'flank' && beams.length > 0) {
-              ctx.save();
-              ctx.setLineDash([5, 4]);
-              ctx.lineDashOffset = -timeSec * 24;
-              ctx.strokeStyle = '#4ADE80';
-              ctx.lineWidth = 2.4;
-              for (const b of beams) {
-                const p1 = getCellCenter(geom, b.from.r, b.from.c);
-                const p2 = getCellCenter(geom, b.to.r, b.to.c);
-                ctx.beginPath();
-                ctx.moveTo(p1.x, p1.y);
-                ctx.lineTo(p2.x, p2.y);
-                ctx.stroke();
-              }
-              ctx.restore();
-            }
-
-            // Ram Preview Push Lane + Wall Crush Marker
-            if (tile.unitType === 'ram' && evalRes) {
-              const delta = DIR_DELTAS[tile.direction];
-              ctx.save();
-              ctx.strokeStyle = '#FDE047';
-              ctx.lineWidth = 2.2;
-              for (const pt of evalRes.pushArrowCoords) {
-                const ac = getCellCenter(geom, pt.r, pt.c);
-                ctx.save();
-                ctx.translate(ac.x, ac.y);
-                ctx.rotate(DIR_ANGLES[tile.direction]);
-                ctx.beginPath();
-                ctx.moveTo(-4, -5);
-                ctx.lineTo(4, 0);
-                ctx.lineTo(-4, 5);
-                ctx.stroke();
-                ctx.restore();
-              }
-              if (ramPrev?.hasCrush) {
-                const lastCrush = ramPrev.crushPoints[ramPrev.crushPoints.length - 1];
-                if (lastCrush) {
-                  const cp = getCellCenter(geom, lastCrush.r, lastCrush.c);
-                  const ix = cp.x + delta.dc * geom.cellSize * 0.42;
-                  const iy = cp.y + delta.dr * geom.cellSize * 0.42;
-                  ctx.strokeStyle = '#F97316';
-                  ctx.lineWidth = 2.6;
-                  ctx.beginPath();
-                  ctx.moveTo(ix - 6, iy - 6);
-                  ctx.lineTo(ix + 6, iy + 6);
-                  ctx.moveTo(ix + 6, iy - 6);
-                  ctx.lineTo(ix - 6, iy + 6);
-                  ctx.stroke();
-                }
-              }
-              ctx.restore();
-            }
-
-            // Pulse Preview Cross Wave Outline
-            if (tile.unitType === 'pulse') {
-              ctx.save();
-              ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
-              ctx.lineWidth = 1.8;
-              ctx.beginPath();
-              ctx.arc(hcx, hcy, geom.cellSize * (p.pulseRange + 0.35), 0, Math.PI * 2);
-              ctx.setLineDash([6, 4]);
-              ctx.stroke();
-              ctx.restore();
-            }
-
-            // Ghost Entity Silhouette at hovered placement cell
-            drawUnitSilhouette(
-              ctx,
-              hcx,
-              hcy,
-              geom.cellSize,
-              tile.unitType,
-              tile.direction,
-              2,
-              2,
-              tile.enchant,
-              0.82,
-              0,
-              timeSec
-            );
-
-            // Live Score / Action Estimate Callout Pill inside Canvas
-            if (evalRes && (evalRes.killCoords.length > 0 || evalRes.damageCoords.length > 0)) {
-              const estLabel =
-                evalRes.killCoords.length > 0
-                  ? `${p.language === 'zh' ? '清' : 'K'}${evalRes.killCoords.length} · +${evalRes.estimatedPoints}`
-                  : `${p.language === 'zh' ? '伤' : 'H'}${evalRes.damageCoords.length} · +${evalRes.estimatedPoints}`;
-              ctx.save();
-              ctx.font = '800 11px "JetBrains Mono", monospace';
-              const tw = ctx.measureText(estLabel).width;
-              const pillW = tw + 14;
-              const pillH = 20;
-              const px = Math.max(6, Math.min(geom.size - pillW - 6, hcx - pillW / 2));
-              const py = hcy - geom.cellSize * 0.86 > 6 ? hcy - geom.cellSize * 0.86 : hcy + geom.cellSize * 0.56;
-              ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-              roundRectPath(ctx, px, py, pillW, pillH, 5);
-              ctx.fill();
-              ctx.strokeStyle = evalRes.killCoords.length > 0 ? '#4ADE80' : '#FACC15';
-              ctx.lineWidth = 1.5;
-              ctx.stroke();
-
-              ctx.fillStyle = evalRes.killCoords.length > 0 ? '#86EFAC' : '#FEF08A';
-              ctx.textAlign = 'center';
-              ctx.textBaseline = 'middle';
-              ctx.fillText(estLabel, px + pillW / 2, py + pillH / 2 + 0.5);
-              ctx.restore();
-            }
-          }
-        }
-
-        // Swipe-to-Aim compass indicator on Ram Titan swipe
-        const swipe = swipeAimRef.current;
-        if (swipe && swipe.didSwipe && swipe.startCoord && swipe.activeDir) {
-          const sc = getCellCenter(geom, swipe.startCoord.r, swipe.startCoord.c);
+        flankLinks.forEach((link, idx) => {
+          const p1 = getCellCenter(geom, link.from.r, link.from.c);
+          const p2 = getCellCenter(geom, link.to.r, link.to.c);
           ctx.save();
+          // Outer soft conduit glow
+          ctx.strokeStyle =
+            curWavePhase === 'BATTLE'
+              ? 'rgba(34, 197, 94, 0.22)'
+              : 'rgba(34, 197, 94, 0.14)';
+          ctx.lineWidth = link.star >= 2 ? 7 : 5;
+          ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.arc(sc.x, sc.y, geom.cellSize * 0.65, 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(250, 204, 21, 0.8)';
-          ctx.lineWidth = 2;
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
           ctx.stroke();
 
-          ctx.translate(sc.x, sc.y);
-          ctx.rotate(DIR_ANGLES[swipe.activeDir]);
-          ctx.fillStyle = '#FACC15';
+          // Inner dashed electric rail
+          ctx.strokeStyle =
+            curWavePhase === 'BATTLE'
+              ? 'rgba(134, 239, 172, 0.62)'
+              : 'rgba(74, 222, 128, 0.4)';
+          ctx.lineWidth = link.star >= 2 ? 2.4 : 1.8;
+          ctx.setLineDash([5, 5]);
+          ctx.lineDashOffset = -timeSec * 28;
           ctx.beginPath();
-          ctx.moveTo(geom.cellSize * 0.72, 0);
-          ctx.lineTo(geom.cellSize * 0.45, -7);
-          ctx.lineTo(geom.cellSize * 0.45, 7);
-          ctx.closePath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+
+          // Traveling plasma spark bead along the link
+          const beadT = (timeSec * 1.15 + idx * 0.37) % 1;
+          const bx = p1.x + (p2.x - p1.x) * beadT;
+          const by = p1.y + (p2.y - p1.y) * beadT;
+          ctx.fillStyle = '#ECFDF5';
+          ctx.beginPath();
+          ctx.arc(bx, by, link.star >= 2 ? 2.8 : 2.1, 0, Math.PI * 2);
           ctx.fill();
+          ctx.restore();
+        });
+
+        // 4. Contextual Placement Sockets, Range Auras, Merge Rings & Circular Bomb Reticle
+        if (curDrag) {
+          // Subtle faint anchor dots on open terrain spots ONLY while placing/dragging a tower
+          ctx.save();
+          ctx.fillStyle = 'rgba(203, 213, 225, 0.22)';
+          for (let r = 0; r < GRID_SIZE; r += 1) {
+            for (let c = 0; c < GRID_SIZE; c += 1) {
+              if (isCoreCell(r, c, curCore)) continue;
+              if (curBoard[r][c] !== null) continue;
+              const pt = getCellCenter(geom, r, c);
+              ctx.beginPath();
+              ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
           ctx.restore();
         }
 
-        // 4C. Active ACTION Combat Effects (Laser Beams / Shockwave / Blast / Crush)
-        if (payload && animPhase === 'ACTION') {
-          const originPt = getCellCenter(geom, payload.origin.r, payload.origin.c);
-          const easeT = easeOutCubic(actionProgress);
+        if (curDrag && curHover && inBounds(curHover.r, curHover.c) && !isCoreCell(curHover.r, curHover.c, curCore)) {
+          const targetCell = curBoard[curHover.r][curHover.c];
+          const canMerge =
+            targetCell?.faction === 'unit' &&
+            targetCell.unit &&
+            targetCell.unit.unitType === curDrag.unitType &&
+            targetCell.unit.star === curDrag.star &&
+            targetCell.unit.star < 3 &&
+            (!curDrag.fromBoard ||
+              curDrag.fromBoard.r !== curHover.r ||
+              curDrag.fromBoard.c !== curHover.c);
 
-          // Flank Sentinel pincer: twin energy link beams between the sentinels
-          if (payload.unitType === 'flank' && payload.flankBeams.length > 0) {
-            ctx.save();
-            for (const beam of payload.flankBeams) {
-              const p1 = getCellCenter(geom, beam.from.r, beam.from.c);
-              const p2 = getCellCenter(geom, beam.to.r, beam.to.c);
-              const reach = Math.min(1, easeT * 1.4);
-              const curX = p1.x + (p2.x - p1.x) * reach;
-              const curY = p1.y + (p2.y - p1.y) * reach;
+          const isValidEmpty = targetCell === null;
+          const isValidSwap =
+            curDrag.fromBoard !== undefined &&
+            targetCell?.faction === 'unit' &&
+            (curDrag.fromBoard.r !== curHover.r || curDrag.fromBoard.c !== curHover.c);
 
-              ctx.lineCap = 'round';
-
-              // Soft outer glow
-              ctx.strokeStyle = `rgba(34, 197, 94, ${0.4 * (1 - actionProgress * 0.4)})`;
-              ctx.lineWidth = 11 * (1 - actionProgress * 0.35);
+          if (isValidEmpty || canMerge || isValidSwap) {
+            const previewStar = canMerge
+              ? ((curDrag.star + 1) as 1 | 2 | 3)
+              : curDrag.star;
+            const reach = previewUnitReach(
+              curRun,
+              curDrag.unitType,
+              previewStar,
+              curDrag.direction,
+              curHover.r,
+              curHover.c
+            );
+            for (const pt of reach.targetCoords) {
+              const pCenter = getCellCenter(geom, pt.r, pt.c);
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
               ctx.beginPath();
-              ctx.moveTo(p1.x, p1.y);
-              ctx.lineTo(curX, curY);
+              ctx.arc(pCenter.x, pCenter.y, geom.cellSize * 0.34, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+              ctx.lineWidth = 1;
               ctx.stroke();
-
-              // Mid energy body
-              ctx.strokeStyle = '#4ADE80';
-              ctx.lineWidth = 3.6;
-              ctx.beginPath();
-              ctx.moveTo(p1.x, p1.y);
-              ctx.lineTo(curX, curY);
-              ctx.stroke();
-
-              // White-hot flowing energy core (animated dashes)
+            }
+            for (const lt of reach.linkTargets) {
+              const p1 = getCellCenter(geom, curHover.r, curHover.c);
+              const p2 = getCellCenter(geom, lt.r, lt.c);
               ctx.save();
-              ctx.setLineDash([7, 5]);
-              ctx.lineDashOffset = -timeSec * 70;
-              ctx.strokeStyle = `rgba(236, 253, 245, ${0.95 - actionProgress * 0.4})`;
-              ctx.lineWidth = 1.7;
+              ctx.strokeStyle = 'rgba(74, 222, 128, 0.8)';
+              ctx.lineWidth = 3;
               ctx.beginPath();
               ctx.moveTo(p1.x, p1.y);
-              ctx.lineTo(curX, curY);
+              ctx.lineTo(p2.x, p2.y);
               ctx.stroke();
               ctx.restore();
+            }
+          }
 
-              // Arcing electric jitter around the beam midline
-              const jitter = Math.sin(timeSec * 22 + beam.to.r * 3 + beam.to.c) * 2.4;
-              const midX = (p1.x + curX) / 2 - (p2.y - p1.y) * 0.04 + jitter * 0.4;
-              const midY = (p1.y + curY) / 2 + (p2.x - p1.x) * 0.04;
-              ctx.strokeStyle = `rgba(187, 247, 208, ${0.5 - actionProgress * 0.25})`;
-              ctx.lineWidth = 1.1;
-              ctx.beginPath();
-              ctx.moveTo(p1.x, p1.y);
-              ctx.lineTo(midX, midY);
-              ctx.lineTo(curX, curY);
-              ctx.stroke();
+          const hCenter = getCellCenter(geom, curHover.r, curHover.c);
+          ctx.save();
+          ctx.strokeStyle = canMerge
+            ? '#FACC15'
+            : isValidEmpty || isValidSwap
+            ? '#38BDF8'
+            : '#F43F5E';
+          ctx.lineWidth = canMerge ? 3 : 2.4;
+          ctx.beginPath();
+          ctx.arc(hCenter.x, hCenter.y, geom.cellSize * 0.44, 0, Math.PI * 2);
+          ctx.stroke();
+          if (canMerge) {
+            ctx.fillStyle = '#FACC15';
+            ctx.font = `900 ${Math.max(9, Math.round(geom.cellSize * 0.22))}px "JetBrains Mono", monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.strokeStyle = '#090D16';
+            ctx.lineWidth = 3;
+            ctx.strokeText(`★${curDrag.star + 1}!`, hCenter.x, hCenter.y + geom.cellSize * 0.48);
+            ctx.fillText(`★${curDrag.star + 1}!`, hCenter.x, hCenter.y + geom.cellSize * 0.48);
+          }
+          ctx.restore();
+        }
 
-              // Traveling impact flare at the beam head
-              ctx.beginPath();
-              ctx.arc(curX, curY, 3.2 + 1.6 * Math.sin(timeSec * 18), 0, Math.PI * 2);
-              ctx.fillStyle = '#D9F99D';
-              ctx.fill();
-
-              // Lock-on flare pulsing at the receiving anchor sentinel
-              if (reach >= 1) {
-                const flare = 0.5 + 0.5 * Math.sin(timeSec * 14);
-                ctx.beginPath();
-                ctx.arc(p2.x, p2.y, geom.cellSize * (0.14 + flare * 0.05), 0, Math.PI * 2);
-                ctx.strokeStyle = `rgba(134, 239, 172, ${0.75 - actionProgress * 0.3})`;
-                ctx.lineWidth = 2;
-                ctx.stroke();
+        // Highlight all mergeable partners on the board with circular gold beacons
+        const activeMergeCheck =
+          curDrag && curDrag.star < 3
+            ? {
+                unitType: curDrag.unitType,
+                star: curDrag.star,
+                exclude: curDrag.fromBoard,
               }
-            }
-            ctx.restore();
-          }
-
-          // Pulse Tower: outward diffusing shockwave rings + orthogonal lane rays
-          if (payload.unitType === 'pulse') {
-            const range = payload.pulseRange || 1;
-            const maxRad = geom.cellSize * (range + 0.65);
-            ctx.save();
-            // Core flash shrinking into the emitter
-            const coreR = geom.cellSize * (0.5 - easeT * 0.3);
-            const coreGrad = ctx.createRadialGradient(originPt.x, originPt.y, 1, originPt.x, originPt.y, coreR);
-            coreGrad.addColorStop(0, `rgba(240, 249, 255, ${0.85 * (1 - actionProgress)})`);
-            coreGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-            ctx.fillStyle = coreGrad;
-            ctx.beginPath();
-            ctx.arc(originPt.x, originPt.y, coreR, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Three staggered expanding shockwave rings
-            for (let i = 0; i < 3; i += 1) {
-              const rt = clamp01(actionProgress * 1.45 - i * 0.18);
-              if (rt <= 0) continue;
-              const rad = maxRad * easeOutCubic(rt);
-              const ringAlpha = (1 - rt) * (0.85 - i * 0.22);
-              ctx.beginPath();
-              ctx.arc(originPt.x, originPt.y, rad, 0, Math.PI * 2);
-              ctx.strokeStyle = `rgba(56, 189, 248, ${ringAlpha})`;
-              ctx.lineWidth = 5.5 * (1 - rt) + 1;
-              ctx.stroke();
-              ctx.beginPath();
-              ctx.arc(originPt.x, originPt.y, rad * 0.86, 0, Math.PI * 2);
-              ctx.strokeStyle = `rgba(224, 242, 254, ${ringAlpha * 0.65})`;
-              ctx.lineWidth = 1.6;
-              ctx.stroke();
-            }
-
-            // Ortho lane rays showing the cross-shaped pulse corridors
-            const laneLen = Math.min(maxRad * easeT, geom.cellSize * (range + 0.1));
-            for (const lane of ORTHO_DIRS) {
-              const tipX = originPt.x + lane.dc * laneLen;
-              const tipY = originPt.y + lane.dr * laneLen;
-              ctx.strokeStyle = `rgba(125, 211, 252, ${0.55 * (1 - actionProgress * 0.7)})`;
-              ctx.lineWidth = 3.4 * (1 - actionProgress * 0.5);
-              ctx.lineCap = 'round';
-              ctx.beginPath();
-              ctx.moveTo(originPt.x, originPt.y);
-              ctx.lineTo(tipX, tipY);
-              ctx.stroke();
-              // Leading edge comet
-              ctx.beginPath();
-              ctx.arc(tipX, tipY, 3 * (1 - actionProgress * 0.5) + 1.2, 0, Math.PI * 2);
-              ctx.fillStyle = `rgba(240, 249, 255, ${0.85 * (1 - actionProgress)})`;
-              ctx.fill();
-            }
-            ctx.restore();
-          }
-
-          // Ram Titan Wall Crush: impact star + hot core + shock ring at wall contact
-          if (payload.unitType === 'ram' && payload.ramStep?.hasCrush && payload.direction) {
-            const delta = DIR_DELTAS[payload.direction];
-            const last = payload.ramStep.crushPoints[payload.ramStep.crushPoints.length - 1];
-            if (last) {
-              const cp = getCellCenter(geom, last.r, last.c);
-              const ix = cp.x + delta.dc * geom.cellSize * 0.44;
-              const iy = cp.y + delta.dr * geom.cellSize * 0.44;
-              const it = clamp01((actionProgress - 0.42) / 0.5);
-              if (it > 0) {
-                const starLen = geom.cellSize * (0.2 + easeOutCubic(it) * 0.5);
-                ctx.save();
-                ctx.translate(ix, iy);
-                // Radiating impact spokes (6, slightly uneven like a crack burst)
-                ctx.strokeStyle = `rgba(253, 224, 71, ${0.9 * (1 - it)})`;
-                ctx.lineWidth = 2.4 * (1 - it * 0.5);
-                ctx.lineCap = 'round';
-                for (let i = 0; i < 6; i += 1) {
-                  const a = (i * Math.PI) / 3 + 0.22 + hashRand(i, 7) * 0.24;
-                  const len = starLen * (0.72 + hashRand(i, 11) * 0.5);
-                  ctx.beginPath();
-                  ctx.moveTo(0, 0);
-                  ctx.lineTo(Math.cos(a) * len, Math.sin(a) * len);
-                  ctx.stroke();
+            : curSel && !curDrag
+            ? (() => {
+                const sc = curBoard[curSel.r]?.[curSel.c];
+                if (sc?.faction === 'unit' && sc.unit && sc.unit.star < 3) {
+                  return {
+                    unitType: sc.unit.unitType,
+                    star: sc.unit.star,
+                    exclude: curSel,
+                  };
                 }
-                // Expanding shock ring
+                return null;
+              })()
+            : null;
+
+        if (activeMergeCheck) {
+          const pulse = 0.5 + 0.5 * Math.sin(timeSec * 6);
+          for (let r = 0; r < GRID_SIZE; r += 1) {
+            for (let c = 0; c < GRID_SIZE; c += 1) {
+              if (
+                activeMergeCheck.exclude &&
+                activeMergeCheck.exclude.r === r &&
+                activeMergeCheck.exclude.c === c
+              ) {
+                continue;
+              }
+              const cell = curBoard[r][c];
+              if (
+                cell?.faction === 'unit' &&
+                cell.unit &&
+                cell.unit.unitType === activeMergeCheck.unitType &&
+                cell.unit.star === activeMergeCheck.star
+              ) {
+                const mCenter = getCellCenter(geom, r, c);
+                ctx.save();
+                ctx.strokeStyle = `rgba(250, 204, 21, ${0.5 + pulse * 0.5})`;
+                ctx.lineWidth = 2.6;
                 ctx.beginPath();
-                ctx.arc(0, 0, geom.cellSize * (0.18 + easeOutCubic(it) * 0.62), 0, Math.PI * 2);
-                ctx.strokeStyle = `rgba(251, 146, 60, ${0.85 * (1 - it)})`;
-                ctx.lineWidth = 3.4 * (1 - it * 0.6);
+                ctx.arc(mCenter.x, mCenter.y, geom.cellSize * 0.45, 0, Math.PI * 2);
                 ctx.stroke();
-                // Searing hot contact core
-                const hotGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, geom.cellSize * 0.3);
-                hotGrad.addColorStop(0, `rgba(255, 247, 237, ${0.85 * (1 - it)})`);
-                hotGrad.addColorStop(0.5, `rgba(249, 115, 22, ${0.55 * (1 - it)})`);
-                hotGrad.addColorStop(1, 'rgba(0,0,0,0)');
-                ctx.fillStyle = hotGrad;
-                ctx.beginPath();
-                ctx.arc(0, 0, geom.cellSize * 0.3, 0, Math.PI * 2);
-                ctx.fill();
+                ctx.fillStyle = '#FACC15';
+                ctx.font = `900 ${Math.max(8, Math.round(geom.cellSize * 0.19))}px "JetBrains Mono", monospace`;
+                ctx.textAlign = 'right';
+                ctx.textBaseline = 'top';
+                ctx.strokeStyle = '#090D16';
+                ctx.lineWidth = 2.6;
+                ctx.strokeText(
+                  `→★${activeMergeCheck.star + 1}`,
+                  mCenter.x + geom.cellSize * 0.44,
+                  mCenter.y - geom.cellSize * 0.46
+                );
+                ctx.fillText(
+                  `→★${activeMergeCheck.star + 1}`,
+                  mCenter.x + geom.cellSize * 0.44,
+                  mCenter.y - geom.cellSize * 0.46
+                );
                 ctx.restore();
               }
             }
           }
+        }
 
-          // Alchemical Blast / Orbital / Enchant Bomb: 3x3 cell-aligned burst
-          for (const bc of payload.blastCenters) {
-            const center = getCellCenter(geom, bc.r, bc.c);
-
-            // Expanding radial fireball
-            const blastRad = geom.cellSize * (0.4 + easeT * 1.45);
-            const blastGrad = ctx.createRadialGradient(
-              center.x,
-              center.y,
-              2,
-              center.x,
-              center.y,
-              blastRad
+        // Selected board unit highlight & circular firing reach preview
+        if (curSel && !curDrag) {
+          const selCell = curBoard[curSel.r]?.[curSel.c];
+          if (selCell?.faction === 'unit' && selCell.unit) {
+            const reach = previewUnitReach(
+              curRun,
+              selCell.unit.unitType,
+              selCell.unit.star,
+              selCell.unit.direction,
+              curSel.r,
+              curSel.c
             );
-            blastGrad.addColorStop(0, `rgba(254, 240, 138, ${0.95 * (1 - actionProgress * 0.6)})`);
-            blastGrad.addColorStop(0.45, `rgba(249, 115, 22, ${0.8 * (1 - actionProgress * 0.7)})`);
-            blastGrad.addColorStop(0.8, `rgba(225, 29, 72, ${0.45 * (1 - actionProgress)})`);
-            blastGrad.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = blastGrad;
-            ctx.beginPath();
-            ctx.arc(center.x, center.y, blastRad, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Cell-aligned 3x3 detonation tiles, staggered center -> corners
-            for (let dr = -1; dr <= 1; dr += 1) {
-              for (let dc = -1; dc <= 1; dc += 1) {
-                const nr = bc.r + dr;
-                const nc = bc.c + dc;
-                if (!inBounds(nr, nc)) continue;
-                const dist = Math.max(Math.abs(dr), Math.abs(dc));
-                const ct = clamp01((actionProgress - dist * 0.12) / 0.55);
-                if (ct <= 0) continue;
-                const fade = 1 - ct;
-                const { x, y } = getCellTopLeft(geom, nr, nc);
-                roundRectPath(ctx, x + 2.5, y + 2.5, geom.cellSize - 5, geom.cellSize - 5, 5);
-                ctx.fillStyle = `rgba(249, 115, 22, ${0.38 * fade})`;
-                ctx.fill();
-                ctx.strokeStyle = `rgba(253, 224, 71, ${0.85 * fade})`;
-                ctx.lineWidth = 1.6;
-                ctx.stroke();
-                // Initial white-hot flash inside each tile
-                if (ct < 0.5) {
-                  roundRectPath(ctx, x + 5, y + 5, geom.cellSize - 10, geom.cellSize - 10, 4);
-                  ctx.fillStyle = `rgba(254, 249, 195, ${0.6 * (1 - ct * 2)})`;
-                  ctx.fill();
-                }
-              }
+            for (const pt of reach.targetCoords) {
+              const pCenter = getCellCenter(geom, pt.r, pt.c);
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+              ctx.beginPath();
+              ctx.arc(pCenter.x, pCenter.y, geom.cellSize * 0.34, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
+              ctx.lineWidth = 1;
+              ctx.stroke();
             }
-
-            // Expanding square shockwave border around the 3x3 footprint
-            const sqHalf = geom.cellSize * (0.7 + easeT * 0.85);
-            ctx.strokeStyle = `rgba(254, 240, 138, ${0.7 * (1 - actionProgress)})`;
-            ctx.lineWidth = 2.6 * (1 - actionProgress * 0.5);
-            roundRectPath(ctx, center.x - sqHalf, center.y - sqHalf, sqHalf * 2, sqHalf * 2, 8);
+            const sCenter = getCellCenter(geom, curSel.r, curSel.c);
+            ctx.strokeStyle = '#F8FAFC';
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.arc(sCenter.x, sCenter.y, geom.cellSize * 0.45, 0, Math.PI * 2);
             ctx.stroke();
           }
         }
 
-        // 4D. Particle Bursts
-        for (const pt of particlesRef.current) {
+        // Inspected non-unit cell circular scanner ring
+        if (curInspected && !curDrag && !curSel) {
+          const iCenter = getCellCenter(geom, curInspected.r, curInspected.c);
           ctx.save();
-          ctx.globalAlpha = pt.alpha;
-          ctx.fillStyle = pt.color;
+          ctx.strokeStyle = '#38BDF8';
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([5, 3]);
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, pt.radius, 0, Math.PI * 2);
+          ctx.arc(iCenter.x, iCenter.y, geom.cellSize * 0.45, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Unified Circular Artillery Blast Targeting Reticle (covers 3x3 impact zone without grid boxes)
+        if (curBombMode && curBombHover) {
+          const centerPt = getCellCenter(geom, curBombHover.r, curBombHover.c);
+          const blastRadius = geom.cellSize * 1.56;
+          ctx.save();
+
+          const blastGrad = ctx.createRadialGradient(
+            centerPt.x,
+            centerPt.y,
+            geom.cellSize * 0.18,
+            centerPt.x,
+            centerPt.y,
+            blastRadius
+          );
+          blastGrad.addColorStop(0, 'rgba(249, 115, 22, 0.36)');
+          blastGrad.addColorStop(0.65, 'rgba(244, 63, 94, 0.22)');
+          blastGrad.addColorStop(1, 'rgba(244, 63, 94, 0.04)');
+          ctx.fillStyle = blastGrad;
+          ctx.beginPath();
+          ctx.arc(centerPt.x, centerPt.y, blastRadius, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Highlight affected enemies inside 3x3 zone with lock circles
+          for (let dr = -1; dr <= 1; dr += 1) {
+            for (let dc = -1; dc <= 1; dc += 1) {
+              const nr = curBombHover.r + dr;
+              const nc = curBombHover.c + dc;
+              if (!inBounds(nr, nc)) continue;
+              const hitEnemy = curBoard[nr]?.[nc]?.faction === 'enemy';
+              if (hitEnemy) {
+                const ep = getCellCenter(geom, nr, nc);
+                ctx.strokeStyle = '#FDBA74';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(ep.x, ep.y, geom.cellSize * 0.42, 0, Math.PI * 2);
+                ctx.stroke();
+              }
+            }
+          }
+
+          // Rotating outer blast perimeter ring
+          ctx.save();
+          ctx.translate(centerPt.x, centerPt.y);
+          ctx.rotate(timeSec * 0.9);
+          ctx.strokeStyle = '#FB923C';
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([8, 6]);
+          ctx.beginPath();
+          ctx.arc(0, 0, blastRadius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+
+          // Center crosshair & inner ring
+          ctx.strokeStyle = '#FEF08A';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(centerPt.x, centerPt.y, geom.cellSize * 0.42, 0, Math.PI * 2);
+          const arm = geom.cellSize * 0.28;
+          ctx.moveTo(centerPt.x - arm, centerPt.y);
+          ctx.lineTo(centerPt.x + arm, centerPt.y);
+          ctx.moveTo(centerPt.x, centerPt.y - arm);
+          ctx.lineTo(centerPt.x, centerPt.y + arm);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 5. Core Beacon
+        drawCoreBeacon(ctx, geom, curCore, timeSec);
+
+        // 6. Entities (Rocks, Rifts, Units, Enemies)
+        const pendingByRift = new Map<string, number>();
+        for (const item of curQueue) {
+          const k = `${item.riftCoord.r},${item.riftCoord.c}`;
+          pendingByRift.set(k, (pendingByRift.get(k) || 0) + 1);
+        }
+
+        const seenEnemyIds = new Set<string>();
+        const stepTweenMs = curBattleSpeed === 2 ? 310 : 620;
+        const evalEnemyTween = (tw: {
+          fromR: number;
+          fromC: number;
+          toR: number;
+          toC: number;
+          startAt: number;
+          durationMs: number;
+        }) => {
+          if (tw.durationMs <= 0) return { r: tw.toR, c: tw.toC };
+          const rawT = Math.max(0, Math.min(1, (now - tw.startAt) / tw.durationMs));
+          const eased = rawT < 0.5 ? 2 * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 2) / 2;
+          return {
+            r: tw.fromR + (tw.toR - tw.fromR) * eased,
+            c: tw.fromC + (tw.toC - tw.fromC) * eased,
+          };
+        };
+
+        // Ground pass: rocks and subterranean ground fissures underneath standing units & crawling monsters
+        for (let r = 0; r < GRID_SIZE; r += 1) {
+          for (let c = 0; c < GRID_SIZE; c += 1) {
+            const cell = curBoard[r][c];
+            if (!cell) continue;
+            const center = getCellCenter(geom, r, c);
+            if (cell.faction === 'rock') {
+              drawRock(ctx, center.x, center.y, geom.cellSize, r, c);
+            } else if (cell.faction === 'rift') {
+              const cnt = pendingByRift.get(`${r},${c}`) || 0;
+              drawRift(ctx, center.x, center.y, geom.cellSize, cnt, timeSec);
+            }
+          }
+        }
+
+        // Entity pass: units & emerging/marching enemies
+        for (let r = 0; r < GRID_SIZE; r += 1) {
+          for (let c = 0; c < GRID_SIZE; c += 1) {
+            const cell = curBoard[r][c];
+            if (!cell) continue;
+            const center = getCellCenter(geom, r, c);
+            if (cell.faction === 'unit' && cell.unit) {
+              const isDraggedSource =
+                curDrag?.fromBoard?.r === r && curDrag?.fromBoard?.c === c;
+              const pulseEntry = unitPulsesRef.current.get(`${r},${c}`);
+              let firePulseArg:
+                | { progress: number; dx: number; dy: number; color: string }
+                | undefined;
+              if (pulseEntry) {
+                const elapsed = now - pulseEntry.createdAt;
+                if (elapsed < pulseEntry.durationMs) {
+                  firePulseArg = {
+                    progress: elapsed / pulseEntry.durationMs,
+                    dx: pulseEntry.dx,
+                    dy: pulseEntry.dy,
+                    color: pulseEntry.color,
+                  };
+                } else {
+                  unitPulsesRef.current.delete(`${r},${c}`);
+                }
+              }
+              const unitHasSynergy = getUnitActiveSynergies(curBoard, r, c).length > 0;
+              drawUnit(
+                ctx,
+                center.x,
+                center.y,
+                geom.cellSize,
+                cell.unit,
+                isDraggedSource ? 0.32 : 1,
+                timeSec,
+                firePulseArg,
+                unitHasSynergy
+              );
+            } else if (cell.faction === 'enemy' && cell.enemy) {
+              const eid = cell.enemy.id;
+              seenEnemyIds.add(eid);
+              let tw = enemyTweensRef.current.get(eid);
+              if (!tw) {
+                const sf = cell.enemy.spawnedFrom;
+                if (sf && (sf.r !== r || sf.c !== c)) {
+                  tw = {
+                    fromR: sf.r,
+                    fromC: sf.c,
+                    toR: r,
+                    toC: c,
+                    startAt: now,
+                    durationMs: stepTweenMs,
+                    emergeStart: now,
+                    emergeDur: stepTweenMs * 1.15,
+                  };
+                  // Burst soil clods & subterranean grit as enemy crawls out of the fissure
+                  const riftPt = getCellCenter(geom, sf.r, sf.c);
+                  for (let k = 0; k < 7; k += 1) {
+                    const a = (k / 7) * Math.PI * 2 + Math.random() * 0.5;
+                    const spd = 0.65 + Math.random() * 1.45;
+                    particlesRef.current.push({
+                      x: riftPt.x + Math.cos(a) * geom.cellSize * 0.08,
+                      y: riftPt.y + Math.sin(a) * geom.cellSize * 0.08,
+                      vx: Math.cos(a) * spd,
+                      vy: Math.sin(a) * spd - 0.35,
+                      r: 1.8 + Math.random() * 2.2,
+                      color: k % 3 === 0 ? '#78716C' : k % 2 === 0 ? '#44403C' : '#9A3412',
+                      life: 0,
+                      maxLife: 22,
+                    });
+                  }
+                } else {
+                  tw = { fromR: r, fromC: c, toR: r, toC: c, startAt: now, durationMs: 0 };
+                }
+                enemyTweensRef.current.set(eid, tw);
+              } else if (tw.toR !== r || tw.toC !== c) {
+                const curPos = evalEnemyTween(tw);
+                tw = {
+                  fromR: curPos.r,
+                  fromC: curPos.c,
+                  toR: r,
+                  toC: c,
+                  startAt: now,
+                  durationMs: stepTweenMs,
+                  emergeStart: tw.emergeStart,
+                  emergeDur: tw.emergeDur,
+                };
+                enemyTweensRef.current.set(eid, tw);
+              }
+              const rawT =
+                tw.durationMs <= 0
+                  ? 1
+                  : Math.max(0, Math.min(1, (now - tw.startAt) / tw.durationMs));
+              const easedT =
+                rawT < 0.5 ? 2 * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 2) / 2;
+              const isFromEndpoint =
+                isCoreCell(Math.round(tw.fromR), Math.round(tw.fromC), curCore) ||
+                curBoard[Math.round(tw.fromR)]?.[Math.round(tw.fromC)]?.faction === 'rift';
+              const isToEndpoint =
+                isCoreCell(tw.toR, tw.toC, curCore) ||
+                curBoard[tw.toR]?.[tw.toC]?.faction === 'rift';
+              const fromRoadPt =
+                cell.enemy.kind === 'wisp'
+                  ? getCellCenter(geom, tw.fromR, tw.fromC)
+                  : getOrganicRoadPoint(geom, tw.fromR, tw.fromC, isFromEndpoint);
+              const toRoadPt =
+                cell.enemy.kind === 'wisp'
+                  ? getCellCenter(geom, tw.toR, tw.toC)
+                  : getOrganicRoadPoint(geom, tw.toR, tw.toC, isToEndpoint);
+              const drawCenter = {
+                x: fromRoadPt.x + (toRoadPt.x - fromRoadPt.x) * easedT,
+                y: fromRoadPt.y + (toRoadPt.y - fromRoadPt.y) * easedT,
+              };
+              const emergeProgress =
+                tw.emergeStart && tw.emergeDur
+                  ? Math.max(0, Math.min(1, (now - tw.emergeStart) / tw.emergeDur))
+                  : 1;
+
+              drawEnemy(
+                ctx,
+                drawCenter.x,
+                drawCenter.y,
+                geom.cellSize,
+                cell.enemy.kind,
+                cell.enemy.hp,
+                cell.enemy.maxHp,
+                cell.enemy.stunnedBeats > 0,
+                curRun.wave.freezeBeats > 0,
+                timeSec,
+                cell.enemy.bossId,
+                (cell.enemy.slowedBeats || 0) > 0,
+                cell.enemy.shield,
+                cell.enemy.maxShield,
+                curRun.wave.priorityTargetId === cell.enemy.id,
+                emergeProgress
+              );
+            }
+          }
+        }
+
+        for (const existingId of enemyTweensRef.current.keys()) {
+          if (!seenEnemyIds.has(existingId)) {
+            enemyTweensRef.current.delete(existingId);
+          }
+        }
+
+        // 7. Combat Beams, Tesla Arcs, Mortar Shell Arcs, Orbital Strikes, Ram Shockwaves, Explosions & Particles
+        beamsRef.current = beamsRef.current.filter((b) => now - b.createdAt < b.durationMs);
+        for (const b of beamsRef.current) {
+          const progress = Math.max(0, Math.min(1, (now - b.createdAt) / b.durationMs));
+          const fade = 1 - progress;
+          const p1 = getCellCenter(geom, b.from.r, b.from.c);
+          const p2 = getCellCenter(geom, b.to.r, b.to.c);
+          const starMult = b.star && b.star >= 3 ? 1.35 : b.star === 2 ? 1.15 : 1;
+
+          if (b.kind === 'flank') {
+            // High-Voltage Multi-Strand Jagged Tesla Lightning
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const dist = Math.hypot(dx, dy) || 1;
+            const nx = -dy / dist;
+            const ny = dx / dist;
+            const segments = Math.max(4, Math.min(14, Math.round(dist / (geom.cellSize * 0.32))));
+            const crackleTick = Math.floor(now / 42);
+
+            const buildLightningPath = (amp: number, seedOffset: number) => {
+              ctx.beginPath();
+              ctx.moveTo(p1.x, p1.y);
+              for (let s = 1; s < segments; s += 1) {
+                const u = s / segments;
+                const hash = Math.sin(
+                  s * 17.3 + crackleTick * 11.7 + b.createdAt * 0.13 + seedOffset
+                );
+                const jitter = hash * amp;
+                ctx.lineTo(p1.x + dx * u + nx * jitter, p1.y + dy * u + ny * jitter);
+              }
+              ctx.lineTo(p2.x, p2.y);
+            };
+
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+
+            // Outer emerald corona glow
+            ctx.globalAlpha = fade * 0.35;
+            ctx.strokeStyle = '#22C55E';
+            ctx.lineWidth = 10 * starMult * fade + 2;
+            buildLightningPath(geom.cellSize * 0.14, 0);
+            ctx.stroke();
+
+            // Primary electric bolt
+            ctx.globalAlpha = fade * 0.95;
+            ctx.strokeStyle = b.color;
+            ctx.lineWidth = 2.8 * starMult * fade + 1;
+            buildLightningPath(geom.cellSize * 0.16, 1.9);
+            ctx.stroke();
+
+            // Secondary crackling white-mint core filament
+            ctx.globalAlpha = fade;
+            ctx.strokeStyle = '#ECFDF5';
+            ctx.lineWidth = 1.4 * fade + 0.5;
+            buildLightningPath(geom.cellSize * 0.11, 7.3);
+            ctx.stroke();
+
+            // Node discharge flares & hit rings
+            ctx.fillStyle = '#BBF7D0';
+            ctx.beginPath();
+            ctx.arc(p1.x, p1.y, geom.cellSize * 0.11 * fade, 0, Math.PI * 2);
+            ctx.arc(p2.x, p2.y, geom.cellSize * 0.11 * fade, 0, Math.PI * 2);
+            ctx.fill();
+
+            if (b.hits) {
+              ctx.strokeStyle = '#86EFAC';
+              ctx.lineWidth = 1.8 * fade;
+              for (const ht of b.hits) {
+                const hpPt = getCellCenter(geom, ht.r, ht.c);
+                ctx.beginPath();
+                ctx.arc(
+                  hpPt.x,
+                  hpPt.y,
+                  geom.cellSize * (0.14 + progress * 0.24),
+                  0,
+                  Math.PI * 2
+                );
+                ctx.stroke();
+              }
+            }
+            ctx.restore();
+          } else if (b.kind === 'mortar') {
+            // Parabolic Molten Mortar Shell + Smoke/Ember Ribbon + Target Lock Reticle
+            const flightEnd = 0.44;
+            const u = Math.min(1, progress / flightEnd);
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const dist = Math.hypot(dx, dy);
+            const arcH = Math.max(geom.cellSize * 0.85, dist * 0.42);
+            const ctrlX = (p1.x + p2.x) * 0.5;
+            const ctrlY = Math.min(p1.y, p2.y) - arcH;
+            const evalArc = (t: number) => {
+              const inv = 1 - t;
+              return {
+                x: inv * inv * p1.x + 2 * inv * t * ctrlX + t * t * p2.x,
+                y: inv * inv * p1.y + 2 * inv * t * ctrlY + t * t * p2.y,
+              };
+            };
+
+            ctx.save();
+            // Target reticle at landing zone during flight
+            if (progress < flightEnd + 0.12) {
+              const retAlpha = Math.max(0, 1 - Math.abs(progress - flightEnd * 0.5) / 0.45);
+              ctx.globalAlpha = retAlpha * 0.85;
+              ctx.strokeStyle = '#FB7185';
+              ctx.lineWidth = 1.8;
+              ctx.setLineDash([4, 3]);
+              ctx.beginPath();
+              ctx.arc(p2.x, p2.y, geom.cellSize * (0.48 - u * 0.26), 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+
+            // Parabolic smoke/ember trail
+            const trailStart = Math.max(0, u - 0.42);
+            const trailSteps = 10;
+            ctx.lineCap = 'round';
+            for (let s = 0; s < trailSteps; s += 1) {
+              const t0 = trailStart + ((u - trailStart) * s) / trailSteps;
+              const t1 = trailStart + ((u - trailStart) * (s + 1)) / trailSteps;
+              if (t1 <= t0) continue;
+              const q0 = evalArc(t0);
+              const q1 = evalArc(t1);
+              const frac = (s + 1) / trailSteps;
+              ctx.globalAlpha = fade * frac * 0.78;
+              ctx.strokeStyle = frac > 0.65 ? '#FDE047' : '#FB7185';
+              ctx.lineWidth = (2 + frac * 4.5) * starMult * Math.max(0.25, fade);
+              ctx.beginPath();
+              ctx.moveTo(q0.x, q0.y);
+              ctx.lineTo(q1.x, q1.y);
+              ctx.stroke();
+            }
+
+            // Shell projectile & ground shadow while airborne
+            if (progress < flightEnd) {
+              const shell = evalArc(u);
+              const shadowX = p1.x + dx * u;
+              const shadowY = p1.y + dy * u;
+              ctx.globalAlpha = 0.42;
+              ctx.fillStyle = '#020617';
+              ctx.beginPath();
+              ctx.ellipse(
+                shadowX,
+                shadowY,
+                geom.cellSize * 0.14,
+                geom.cellSize * 0.07,
+                0,
+                0,
+                Math.PI * 2
+              );
+              ctx.fill();
+
+              // Glowing warhead
+              ctx.globalAlpha = 1;
+              ctx.fillStyle = 'rgba(251, 113, 133, 0.45)';
+              ctx.beginPath();
+              ctx.arc(shell.x, shell.y, geom.cellSize * 0.18 * starMult, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.fillStyle = '#F97316';
+              ctx.beginPath();
+              ctx.arc(shell.x, shell.y, geom.cellSize * 0.11 * starMult, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.fillStyle = '#FEF9C3';
+              ctx.beginPath();
+              ctx.arc(shell.x, shell.y, geom.cellSize * 0.055 * starMult, 0, Math.PI * 2);
+              ctx.fill();
+            }
+
+            // Muzzle blast ring at mortar barrel
+            if (progress < 0.32) {
+              const mp = progress / 0.32;
+              ctx.globalAlpha = (1 - mp) * 0.8;
+              ctx.strokeStyle = '#FDBA74';
+              ctx.lineWidth = 2.2 * (1 - mp);
+              ctx.beginPath();
+              ctx.arc(p1.x, p1.y, geom.cellSize * (0.14 + mp * 0.25), 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            ctx.restore();
+          } else if (b.kind === 'orbital') {
+            // Sky-Drop Orbital Ion Beam from top of viewport straight to target
+            ctx.save();
+            ctx.lineCap = 'round';
+            const topY = geom.pad * 0.3;
+
+            // Outer crimson bloom
+            ctx.globalAlpha = fade * 0.36;
+            ctx.strokeStyle = '#F43F5E';
+            ctx.lineWidth = 20 * fade + 4;
+            ctx.beginPath();
+            ctx.moveTo(p2.x, topY);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            // Mid magenta plasma shaft
+            ctx.globalAlpha = fade * 0.92;
+            ctx.strokeStyle = b.color;
+            ctx.lineWidth = 8 * fade + 2;
+            ctx.beginPath();
+            ctx.moveTo(p2.x, topY);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            // Inner blazing white core
+            ctx.globalAlpha = fade;
+            ctx.strokeStyle = '#FFF1F2';
+            ctx.lineWidth = 3 * fade + 0.8;
+            ctx.beginPath();
+            ctx.moveTo(p2.x, topY);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            // Ground targeting scorch ring
+            ctx.globalAlpha = fade * 0.85;
+            ctx.strokeStyle = '#FDA4AF';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(p2.x, p2.y, geom.cellSize * (0.22 + progress * 0.42), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          } else if (b.kind === 'boss_skill') {
+            // Boss Signature Skill Strike (Acid Splash / Gale Pulse)
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.globalAlpha = fade * 0.42;
+            ctx.strokeStyle = b.color;
+            ctx.lineWidth = 12 * fade + 3;
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            ctx.globalAlpha = fade;
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 2.6 * fade + 0.6;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.strokeStyle = b.color;
+            ctx.lineWidth = 2.4 * fade;
+            ctx.beginPath();
+            ctx.arc(p2.x, p2.y, geom.cellSize * (0.24 + progress * 0.5), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          } else if (b.kind === 'core_hit') {
+            // Hostile Breach Strike against Core Beacon
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.globalAlpha = fade * 0.45;
+            ctx.strokeStyle = '#E11D48';
+            ctx.lineWidth = 10 * fade + 2;
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            ctx.globalAlpha = fade;
+            ctx.strokeStyle = '#FB7185';
+            ctx.lineWidth = 3.5 * fade + 1;
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            ctx.strokeStyle = '#FFE4E6';
+            ctx.lineWidth = 2.4 * fade;
+            ctx.beginPath();
+            ctx.arc(p2.x, p2.y, geom.cellSize * (0.28 + progress * 0.48), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          } else {
+            // Pulse Tower High-Energy Plasma Laser + Traveling Pulse Packet + Muzzle & Hit Flares
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const dist = Math.hypot(dx, dy) || 1;
+            const ux = dx / dist;
+            const uy = dy / dist;
+
+            ctx.save();
+            ctx.lineCap = 'round';
+
+            // Outer sky-blue laser bloom
+            ctx.globalAlpha = fade * 0.3;
+            ctx.strokeStyle = '#0EA5E9';
+            ctx.lineWidth = 11 * starMult * fade + 3;
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            // Mid plasma laser beam
+            ctx.globalAlpha = fade * 0.92;
+            ctx.strokeStyle = b.color;
+            ctx.lineWidth = 4.2 * starMult * fade + 1.4;
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            // Razor-bright inner core
+            ctx.globalAlpha = fade;
+            ctx.strokeStyle = '#F0F9FF';
+            ctx.lineWidth = 1.7 * fade + 0.6;
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            // Traveling energy bolt streaking from muzzle to end of beam
+            const boltU = Math.min(1, progress * 1.65);
+            const boltTailU = Math.max(0, boltU - 0.24);
+            ctx.globalAlpha = Math.max(0, 1 - progress * 0.85);
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 5 * starMult * fade + 2;
+            ctx.beginPath();
+            ctx.moveTo(p1.x + dx * boltTailU, p1.y + dy * boltTailU);
+            ctx.lineTo(p1.x + dx * boltU, p1.y + dy * boltU);
+            ctx.stroke();
+
+            // Muzzle aperture flash ring at Pulse Tower
+            if (progress < 0.45) {
+              const mp = progress / 0.45;
+              ctx.globalAlpha = (1 - mp) * 0.9;
+              ctx.strokeStyle = '#BAE6FD';
+              ctx.lineWidth = 2 * (1 - mp);
+              ctx.beginPath();
+              ctx.arc(
+                p1.x + ux * geom.cellSize * 0.18,
+                p1.y + uy * geom.cellSize * 0.18,
+                geom.cellSize * (0.1 + mp * 0.18),
+                0,
+                Math.PI * 2
+              );
+              ctx.stroke();
+            }
+
+            // Target hit impact rings at every pierced enemy
+            if (b.hits) {
+              for (const ht of b.hits) {
+                const hpPt = getCellCenter(geom, ht.r, ht.c);
+                ctx.globalAlpha = fade * 0.95;
+                ctx.strokeStyle = '#E0F2FE';
+                ctx.lineWidth = 2 * fade;
+                ctx.beginPath();
+                ctx.arc(
+                  hpPt.x,
+                  hpPt.y,
+                  geom.cellSize * (0.12 + progress * 0.24),
+                  0,
+                  Math.PI * 2
+                );
+                ctx.stroke();
+              }
+            }
+            ctx.restore();
+          }
+        }
+
+        pushesRef.current = pushesRef.current.filter((p) => now - p.createdAt < p.durationMs);
+        for (const p of pushesRef.current) {
+          const progress = (now - p.createdAt) / p.durationMs;
+          const alpha = 1 - progress;
+          const origin = getCellCenter(geom, p.unitCoord.r, p.unitCoord.c);
+          const fromPt = getCellCenter(geom, p.from.r, p.from.c);
+          const toPt = getCellCenter(geom, p.to.r, p.to.c);
+          const dirTarget =
+            Math.hypot(toPt.x - origin.x, toPt.y - origin.y) > 1 ? toPt : fromPt;
+          const ang = Math.atan2(dirTarget.y - origin.y, dirTarget.x - origin.x);
+          const spanDist = Math.max(
+            geom.cellSize * 0.8,
+            Math.hypot(dirTarget.x - origin.x, dirTarget.y - origin.y)
+          );
+
+          ctx.save();
+          ctx.lineCap = 'round';
+
+          // Directional hydraulic shockwave cone arcs sweeping forward
+          for (let w = 0; w < 3; w += 1) {
+            const waveP = Math.max(0, Math.min(1, progress * 1.35 - w * 0.15));
+            if (waveP <= 0 || waveP >= 1) continue;
+            const rad = geom.cellSize * 0.28 + spanDist * waveP * 0.95;
+            ctx.globalAlpha = (1 - waveP) * alpha * 0.88;
+            ctx.strokeStyle = w === 0 ? '#FEF08A' : p.isCrush ? '#FACC15' : '#FBBF24';
+            ctx.lineWidth = (3.5 - w * 0.8) * (1 - waveP) + 1.2;
+            ctx.beginPath();
+            ctx.arc(origin.x, origin.y, rad, ang - 0.52, ang + 0.52);
+            ctx.stroke();
+          }
+
+          // Twin parallel kinetic motion streaks along push path
+          const nx = -Math.sin(ang);
+          const ny = Math.cos(ang);
+          const offset = geom.cellSize * 0.14;
+          ctx.globalAlpha = alpha * 0.72;
+          ctx.strokeStyle = p.isCrush ? '#FEF08A' : '#FDE047';
+          ctx.lineWidth = 2.2 * alpha + 0.8;
+          for (const sign of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(origin.x + nx * offset * sign, origin.y + ny * offset * sign);
+            ctx.lineTo(dirTarget.x + nx * offset * sign, dirTarget.y + ny * offset * sign);
+            ctx.stroke();
+          }
+
+          // Expanding impact shock ring & crush starburst at destination
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = p.isCrush ? '#FEF08A' : '#F59E0B';
+          ctx.lineWidth = 2.6 * alpha + 1;
+          ctx.beginPath();
+          ctx.arc(
+            toPt.x,
+            toPt.y,
+            geom.cellSize * (p.isCrush ? 0.24 + progress * 0.62 : 0.18 + progress * 0.36),
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+
+          if (p.isCrush) {
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 1.8 * alpha;
+            for (let k = 0; k < 6; k += 1) {
+              const sa = (k / 6) * Math.PI * 2 + progress * 0.8;
+              const r0 = geom.cellSize * 0.12;
+              const r1 = geom.cellSize * (0.28 + progress * 0.32);
+              ctx.beginPath();
+              ctx.moveTo(toPt.x + Math.cos(sa) * r0, toPt.y + Math.sin(sa) * r0);
+              ctx.lineTo(toPt.x + Math.cos(sa) * r1, toPt.y + Math.sin(sa) * r1);
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        }
+
+        explosionsRef.current = explosionsRef.current.filter(
+          (ex) => now - ex.createdAt < ex.delayMs + ex.durationMs
+        );
+        for (const ex of explosionsRef.current) {
+          const elapsed = now - ex.createdAt - ex.delayMs;
+          if (elapsed < 0) continue;
+          const center = getCellCenter(geom, ex.center.r, ex.center.c);
+
+          if (!ex.particlesSpawned) {
+            ex.particlesSpawned = true;
+            for (let i = 0; i < 16; i += 1) {
+              const a = (i / 16) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+              const spd = 1.6 + Math.random() * 2.8;
+              particlesRef.current.push({
+                x: center.x,
+                y: center.y,
+                vx: Math.cos(a) * spd,
+                vy: Math.sin(a) * spd,
+                r: 2.2 + Math.random() * 2.6,
+                color: i % 3 === 0 ? '#FDE047' : ex.color,
+                life: 0,
+                maxLife: 22,
+                drag: 0.92,
+              });
+            }
+          }
+
+          const progress = Math.min(1, elapsed / ex.durationMs);
+          const fade = 1 - progress;
+          const isShockwave = ex.kind === 'shockwave';
+          const isBarrel = ex.kind === 'barrel';
+          const maxR = geom.cellSize * (isShockwave ? ex.radius * 1.15 : 1.6);
+          ctx.save();
+
+          if (isShockwave) {
+            ctx.globalAlpha = fade * 0.22;
+            ctx.fillStyle = '#22D3EE';
+            ctx.beginPath();
+            ctx.arc(center.x, center.y, maxR * Math.pow(progress, 0.72), 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.globalAlpha = fade;
+            ctx.strokeStyle = '#67E8F9';
+            ctx.lineWidth = 4.2 * fade + 1.2;
+            ctx.beginPath();
+            ctx.arc(center.x, center.y, maxR * progress, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.globalAlpha = fade * 0.75;
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 2 * fade;
+            ctx.beginPath();
+            ctx.arc(center.x, center.y, maxR * Math.min(1.05, progress * 0.78), 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            // Molten fireball fill
+            ctx.globalAlpha = fade * 0.28;
+            ctx.fillStyle = ex.color;
+            ctx.beginPath();
+            ctx.arc(center.x, center.y, maxR * Math.pow(progress, 0.7), 0, Math.PI * 2);
+            ctx.fill();
+
+            // Blinding inner core flash during early detonation
+            if (progress < 0.45) {
+              const flashF = 1 - progress / 0.45;
+              ctx.globalAlpha = flashF * 0.85;
+              ctx.fillStyle = isBarrel ? '#FEF08A' : '#FEF9C3';
+              ctx.beginPath();
+              ctx.arc(center.x, center.y, geom.cellSize * (0.25 + progress * 0.7), 0, Math.PI * 2);
+              ctx.fill();
+            }
+
+            // Primary fire shockwave ring
+            ctx.globalAlpha = fade;
+            ctx.strokeStyle = ex.color;
+            ctx.lineWidth = 4.5 * fade + 1;
+            ctx.beginPath();
+            ctx.arc(center.x, center.y, maxR * progress, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Secondary outer pressure wave ring
+            ctx.globalAlpha = fade * 0.6;
+            ctx.strokeStyle = isBarrel ? '#FACC15' : '#FDBA74';
+            ctx.lineWidth = 2 * fade;
+            ctx.beginPath();
+            ctx.arc(center.x, center.y, maxR * Math.min(1.15, progress * 1.2), 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        for (let i = particlesRef.current.length - 1; i >= 0; i -= 1) {
+          const p = particlesRef.current[i];
+          p.x += p.vx;
+          p.y += p.vy;
+          if (p.drag) {
+            p.vx *= p.drag;
+            p.vy *= p.drag;
+          }
+          p.life += 1;
+          if (p.life >= p.maxLife) {
+            particlesRef.current.splice(i, 1);
+            continue;
+          }
+          ctx.save();
+          ctx.globalAlpha = 1 - p.life / p.maxLife;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r * (1 - (p.life / p.maxLife) * 0.4), 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
 
-        // 4E. Canvas Floating Score & Event Numbers
-        for (const ft of floatTextsRef.current) {
-          const progress = (now - ft.createdAt) / ft.durationMs;
-          const riseY = easeOutCubic(progress) * (ft.small ? 18 : 28);
-          const fade = progress > 0.65 ? 1 - (progress - 0.65) / 0.35 : 1;
-
+        floatsRef.current = floatsRef.current.filter((f) => now - f.createdAt < f.durationMs);
+        for (const f of floatsRef.current) {
+          const progress = (now - f.createdAt) / f.durationMs;
+          const p = getCellCenter(geom, f.coord.r, f.coord.c);
           ctx.save();
-          ctx.globalAlpha = Math.max(0, fade);
-          ctx.font = `800 ${ft.small ? 12 : 16}px "JetBrains Mono", monospace`;
+          ctx.globalAlpha = 1 - Math.pow(progress, 2);
+          ctx.font = `900 ${Math.max(11, Math.round(geom.cellSize * 0.26))}px "JetBrains Mono", monospace`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.strokeStyle = '#090D16';
-          ctx.lineWidth = ft.small ? 3 : 4;
-          ctx.strokeText(ft.text, ft.x, ft.y - riseY);
-          ctx.fillStyle = ft.color;
-          ctx.fillText(ft.text, ft.x, ft.y - riseY);
-
-          if (ft.subText) {
-            ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
-            ctx.strokeText(ft.subText, ft.x, ft.y - riseY + 15);
-            ctx.fillStyle = '#F8FAFC';
-            ctx.fillText(ft.subText, ft.x, ft.y - riseY + 15);
-          }
+          ctx.lineWidth = 3;
+          ctx.strokeText(f.text, p.x, p.y - progress * geom.cellSize * 0.48);
+          ctx.fillStyle = f.color;
+          ctx.fillText(f.text, p.x, p.y - progress * geom.cellSize * 0.48);
           ctx.restore();
         }
 
@@ -3167,130 +3270,61 @@ export const BattlefieldCanvas = React.forwardRef<BattlefieldCanvasHandle, Battl
       return () => cancelAnimationFrame(rafId);
     }, []);
 
-    // Pointer Event Handling (Hover, Tap-Place, Swap, Bomb, and Swipe-to-Aim Ram)
-    const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-      const isTouch = e.pointerType === 'touch';
-      const coord = clientToGridCoord(e.clientX, e.clientY, false);
-      if (coord) {
-        onBoardPointerMove(coord.r, coord.c);
-      }
-
-      if (activeTile?.unitType === 'ram' && !bombTargeting && !swapMode) {
-        swipeAimRef.current = {
-          pointerId: e.pointerId,
-          startX: e.clientX,
-          startY: e.clientY,
-          curX: e.clientX,
-          curY: e.clientY,
-          startCoord: coord,
-          activeDir: activeTile.direction,
-          didSwipe: false,
-          isTouch,
-        };
-        try {
-          e.currentTarget.setPointerCapture(e.pointerId);
-        } catch {
-          // ignore
-        }
-      }
-    };
-
-    const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-      const swipe = swipeAimRef.current;
-      if (swipe && swipe.pointerId === e.pointerId) {
-        swipe.curX = e.clientX;
-        swipe.curY = e.clientY;
-        const dx = e.clientX - swipe.startX;
-        const dy = e.clientY - swipe.startY;
-        const dist = Math.hypot(dx, dy);
-        if (dist > 16) {
-          swipe.didSwipe = true;
-          let dir: Direction;
-          if (Math.abs(dx) >= Math.abs(dy)) {
-            dir = dx >= 0 ? 'right' : 'left';
-          } else {
-            dir = dy >= 0 ? 'down' : 'up';
-          }
-          if (swipe.activeDir !== dir && activeTile) {
-            swipe.activeDir = dir;
-            swipePreviewDirRef.current = dir;
-            onRotateTileTo?.(activeTile.uid, dir);
-          }
-        }
-        return;
-      }
-
-      const coord = clientToGridCoord(e.clientX, e.clientY, false);
-      if (coord) {
-        onBoardPointerMove(coord.r, coord.c);
-      } else {
-        onBoardPointerLeave();
-      }
-    };
-
-    const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-      const swipe = swipeAimRef.current;
-      if (swipe && swipe.pointerId === e.pointerId) {
-        swipeAimRef.current = null;
-        try {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        } catch {
-          // ignore
-        }
-        if (swipe.didSwipe) {
-          // If swiped from an empty cell while Ram selected, deploy in swiped direction;
-          // if swiped on an occupied cell, just keep the rotated orientation!
-          if (
-            swipe.startCoord &&
-            activeTile &&
-            canPlaceTileAt(board, swipe.startCoord.r, swipe.startCoord.c, core)
-          ) {
-            if (onPlaceWithDirection) {
-              onPlaceWithDirection(
-                activeTile.uid,
-                swipe.startCoord.r,
-                swipe.startCoord.c,
-                swipe.activeDir || undefined
-              );
-            } else {
-              onCellClick(swipe.startCoord.r, swipe.startCoord.c);
-            }
-          }
-          swipePreviewDirRef.current = null;
-          return;
-        }
-      }
-
-      const coord = clientToGridCoord(e.clientX, e.clientY, false);
-      if (coord) {
-        onCellClick(coord.r, coord.c);
-      }
-    };
-
     return (
       <div
         ref={containerRef}
-        className="relative w-[min(94vw,calc(100dvh-304px),448px)] lg:w-[min(460px,calc(100dvh-208px))] min-w-[272px] aspect-square select-none touch-none rounded-2xl shadow-[0_18px_42px_rgba(0,0,0,0.62)]"
+        className="w-[min(95vw,560px)] lg:w-[560px] aspect-square select-none touch-none"
       >
         <canvas
           ref={canvasRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={() => {
-            swipeAimRef.current = null;
-            onBoardPointerLeave();
+          className="w-full h-full block rounded-2xl shadow-[0_22px_50px_rgba(0,0,0,0.65)] cursor-pointer"
+          onPointerDown={(e) => {
+            const isTouch = e.pointerType === 'touch';
+            const pt = clientToGridCoord(e.clientX, e.clientY, isTouch);
+            if (!pt) return;
+            pointerDownRef.current = {
+              r: pt.r,
+              c: pt.c,
+              x: e.clientX,
+              y: e.clientY,
+              isTouch,
+              moved: false,
+            };
+          }}
+          onPointerMove={(e) => {
+            const isTouch = e.pointerType === 'touch';
+            const pt = clientToGridCoord(e.clientX, e.clientY, isTouch);
+            if (pt) onBoardPointerMove(pt.r, pt.c);
+            else onBoardPointerLeave();
+
+            const down = pointerDownRef.current;
+            if (down && !down.moved && wavePhase === 'PREP' && !bombTargeting) {
+              const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+              if (dist > 8) {
+                const cell = board[down.r]?.[down.c];
+                if (cell?.faction === 'unit') {
+                  down.moved = true;
+                  onBoardUnitDragStart({ r: down.r, c: down.c }, e.clientX, e.clientY, down.isTouch);
+                }
+              }
+            }
+          }}
+          onPointerUp={(e) => {
+            const down = pointerDownRef.current;
+            pointerDownRef.current = null;
+            const isTouch = e.pointerType === 'touch';
+            const pt = clientToGridCoord(e.clientX, e.clientY, isTouch);
+            if (down && !down.moved && pt) {
+              onCellClick(pt.r, pt.c);
+            }
           }}
           onPointerLeave={() => {
-            if (!swipeAimRef.current) onBoardPointerLeave();
+            pointerDownRef.current = null;
+            onBoardPointerLeave();
           }}
-          className="block w-full h-full rounded-2xl cursor-crosshair touch-none"
-          aria-label="7 by 7 Blight Siege Tactical Battlefield"
         />
       </div>
     );
   }
 );
-
 BattlefieldCanvas.displayName = 'BattlefieldCanvas';

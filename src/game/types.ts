@@ -2,17 +2,19 @@ export type Language = 'en' | 'zh';
 
 export type BlockColor = 'red' | 'blue' | 'green' | 'yellow';
 
-export type TerrainType = 'mult_x2' | 'gold_vein' | 'repair' | 'barrier';
-
-export type TileEnchantment = 'bomb' | 'prism' | 'gilded' | 'glass';
+export type TerrainType =
+  | 'power_pad'
+  | 'gold_vein'
+  | 'repair'
+  | 'barrier'
+  | 'volatile_barrel'
+  | 'overclock_rune';
 
 export type UnitType = 'flank' | 'pulse' | 'ram' | 'blast';
 
 export type Direction = 'up' | 'right' | 'down' | 'left';
 
-export type BlightKind = 'spore' | 'hive' | 'thorn' | 'rift' | 'husk';
-
-export type Faction = 'unit' | 'blight' | 'rock';
+export type EnemyKind = 'spore' | 'thorn' | 'hive' | 'husk' | 'wisp' | 'warden' | 'boss';
 
 export type BossId =
   | 'blight_matriarch'
@@ -20,43 +22,77 @@ export type BossId =
   | 'plague_wind'
   | 'shield_breaker';
 
+export type DifficultyId = 'standard' | 'veteran' | 'abyss';
+
+export type MetaUpgradeId =
+  | 'core_plating'
+  | 'starter_energy'
+  | 'reserve_gold'
+  | 'blueprint_mastery'
+  | 'tactical_kit';
+
 export interface BossState {
   id: BossId;
 }
-
-export interface Cell {
-  id: string;
-  faction: Faction;
-  color: BlockColor;
-  // Friendly tactical unit fields
-  unitType?: UnitType;
-  shieldHp?: number;
-  maxShield?: number;
-  direction?: Direction;
-  enchant?: TileEnchantment;
-  // Elite rank from merging two same-type units (max 3): +1 maxShield per rank
-  rank?: number;
-  // Enemy Blight fields
-  blightKind?: BlightKind;
-  hp?: number;
-  maxHp?: number;
-}
-
-export type Board = (Cell | null)[][];
-export type TerrainGrid = (TerrainType | null)[][];
 
 export interface Coord {
   r: number;
   c: number;
 }
 
-export interface HandTile {
+export interface UnitInstance {
+  id: string;
+  unitType: UnitType;
+  star: 1 | 2 | 3;
+  direction: Direction;
+  shieldHp: number;
+  maxShield: number;
+  offline: boolean; // Knocked offline when shield hits 0 during a wave; auto-repairs at wave clear
+  cooldown: number; // Beats until next shot (for slower heavy towers like Ram/Blast)
+  lastFiredBeat?: number;
+  overclocked?: boolean;
+  damageDealt?: number;
+  kills?: number;
+}
+
+export interface EnemyInstance {
+  id: string;
+  kind: EnemyKind;
+  hp: number;
+  maxHp: number;
+  coreDmg: number;
+  shieldDmg: number;
+  moveInterval: number; // Moves every N beats
+  moveCounter: number;
+  stunnedBeats: number;
+  slowedBeats?: number;
+  spawnedFrom?: Coord;
+  bossId?: BossId;
+  shield?: number;
+  maxShield?: number;
+  spawnTimer?: number; // For Hive / Boss spawners
+  abilityCounter?: number; // Boss signature skill beat counter
+  enraged?: boolean; // Boss 50% HP phase trigger
+}
+
+export interface Cell {
+  id: string;
+  faction: 'unit' | 'enemy' | 'rock' | 'rift';
+  unit?: UnitInstance;
+  enemy?: EnemyInstance;
+  riftIndex?: number;
+}
+
+export type Board = (Cell | null)[][];
+export type TerrainGrid = (TerrainType | null)[][];
+
+export interface DraftCard {
   uid: string;
   unitType: UnitType;
-  color: BlockColor;
+  star: 1 | 2 | 3;
+  cost: number;
   direction: Direction;
-  enchant?: TileEnchantment;
-  placed: boolean;
+  purchased: boolean;
 }
 
 export type RelicId =
@@ -89,138 +125,42 @@ export interface ShopCard {
   category: ShopCategory;
   itemId: RelicId | UnitType | ConsumableId | BlockModId;
   rarity: 'common' | 'rare' | 'epic';
+  cost?: number;
+  purchased?: boolean;
 }
 
 export type GamePhase = 'TITLE' | 'PLAYING' | 'SHOP' | 'GAME_OVER';
+export type WavePhase = 'PREP' | 'BATTLE' | 'WAVE_CLEAR' | 'STAGE_CLEAR';
 
-export interface ScoreStep {
-  id: string;
-  labelEn: string;
-  labelZh: string;
-  valueText: string;
-  runningBase: number;
-  runningMult: number;
-  accentColor: string;
-  relicId?: RelicId;
-  unitType?: UnitType;
-  isFinal?: boolean;
-}
-
-export interface FloatingCallout {
-  id: string;
-  xPct: number;
-  yPct: number;
-  baseText: string;
-  multText?: string;
-  subText?: string;
-  accentColor: string;
-}
-
-export interface ClearFeedback {
-  purgedCoords: Coord[];
-  damagedCoords: Coord[];
-  purgedColors: Record<string, BlockColor>;
-  triggeredRelics: RelicId[];
-  unitType: UnitType | 'swap';
-  baseScore: number;
-  multiplier: number;
-  totalPoints: number;
-  goldEarned: number;
-  purgedCount: number;
-  hivesDestroyed: number;
-  wallCrushCount: number;
-  fullPurgeTriggered: boolean;
-  crossBombCoords: Coord[];
-  enchantBombCoords: Coord[];
-  scoreSteps: ScoreStep[];
-}
-
-export interface ClearPreviewEvaluation {
-  targetCoords: Coord[];
-  killCoords: Coord[];
-  damageCoords: Coord[];
-  pushArrowCoords: Coord[];
-  willTriggerRelics: RelicId[];
-  willTriggerEnchants: TileEnchantment[];
-  estimatedBase: number;
-  estimatedMult: number;
-  estimatedPoints: number;
-  estimatedGold: number;
-  willTriggerBoostTile: boolean;
-  willTriggerGoldVein: boolean;
-  wallCrushCount: number;
-}
-
-export interface TurnEndSummary {
-  infectedCoords: Coord[];
-  blockedCoords: Coord[];
-  gravityShifted: boolean;
-  overloadTriggered: boolean;
-  blightCountAfter: number;
-  // Core Beacon: damage dealt this tick, and friendly units converted into blight
-  coreDamage?: number;
-  convertedCoords?: Coord[];
-  // Blight that crawled one step toward the Core (stage 4+ behavior)
-  movedCoords?: Coord[];
-  // Garrison auto-actions
-  garrisonKills?: number;
-  garrisonHits?: number;
-  garrisonScore?: number;
-}
-
-// ==========================================================================
-// WAVE DEFENSE MODEL
-// ==========================================================================
-
-export type WavePhase = 'DEPLOY' | 'WAVE_CLEAR' | 'STAGE_CLEAR';
-
-export interface DeployBudget {
-  energy: number;
-  maxEnergy: number;
-  carryoverCap: number;
-}
-
-// A single deterministic enemy action, shown to the player before combat.
-export interface EnemyIntent {
-  id: string;
-  origin: Coord;
-  target: Coord;
-  kind: 'advance' | 'strike_unit' | 'strike_core' | 'spawn' | 'boss';
-  dmg?: number;
+export interface QueuedSpawn {
+  kind: EnemyKind;
+  riftCoord: Coord;
+  delayBeats: number;
+  hp: number;
+  coreDmg: number;
+  shieldDmg: number;
+  moveInterval: number;
+  shield?: number;
+  bossId?: BossId;
 }
 
 export interface WaveState {
-  index: number; // 1-based
+  index: number; // 1-based within current stage
   total: number;
   phase: WavePhase;
-  budget: DeployBudget;
-  intents: EnemyIntent[];
-  kills: number;
-  coreDamage: number;
-  // How many times the wave has surged after the player ran dry.
-  surgeCount: number;
-  // Enemy action ticks elapsed this wave (drives staggered energy production).
-  tickCount: number;
-}
-
-// One frame of the assault resolution, for sequential UI playback.
-export interface AssaultEvent {
-  kind: 'advance' | 'strike_unit' | 'strike_core' | 'spawn';
-  from: Coord;
-  to: Coord;
-  dmg?: number;
-  killedUnit?: boolean;
-}
-
-export interface AssaultResult {
-  nextState: RunState;
-  events: AssaultEvent[];
-  coreDamage: number;
-  waveCleared: boolean;
-  stageCleared: boolean;
-  surged: boolean;
-  // Energy generated by the power grid this tick (core + units).
-  energyProduced: number;
+  energy: number;
+  maxEnergy: number;
+  rerollCost: number;
+  freeRerolls: number;
+  beat: number;
+  spawnQueue: QueuedSpawn[];
+  enemiesKilled: number;
+  totalEnemiesInWave: number;
+  freezeBeats: number;
+  orbitalCounter: number;
+  coreSkillCooldown: number;
+  killsSinceEnergy: number;
+  priorityTargetId?: string | null;
 }
 
 export interface CoreState {
@@ -230,46 +170,90 @@ export interface CoreState {
   maxHp: number;
 }
 
+export interface CombatBeamFx {
+  from: Coord;
+  to: Coord;
+  color: string;
+  kind: 'pulse' | 'flank' | 'mortar' | 'orbital' | 'core_hit' | 'boss_skill';
+  star?: 1 | 2 | 3;
+  hits?: Coord[];
+}
+
+export interface CombatExplosionFx {
+  center: Coord;
+  radius: number;
+  color: string;
+  kind?: 'mortar' | 'orbital' | 'bomb' | 'barrel' | 'shockwave';
+}
+
+export interface CombatFloatFx {
+  coord: Coord;
+  text: string;
+  color: string;
+}
+
+export interface CombatPushFx {
+  from: Coord;
+  to: Coord;
+  unitCoord: Coord;
+  isCrush: boolean;
+}
+
+export interface BeatOutcome {
+  nextState: RunState;
+  beams: CombatBeamFx[];
+  explosions: CombatExplosionFx[];
+  pushes: CombatPushFx[];
+  floats: CombatFloatFx[];
+  killedCoords: Coord[];
+  coreDamaged: number;
+  waveCleared: boolean;
+  stageCleared: boolean;
+  gameOver: boolean;
+}
+
 export interface RunState {
   phase: GamePhase;
   board: Board;
   terrain: TerrainGrid;
   core: CoreState;
-  // Persistent unit templates (4 unit types). Not consumed — energy gates deployment.
-  loadout: HandTile[];
-  swapsRemaining: number;
+  draft: DraftCard[];
   stage: number;
   boss: BossState | null;
   wave: WaveState;
-  // War merit — no longer a pass gate; converts to gold / star rating.
-  stageScore: number;
-  totalScore: number;
   coins: number;
-  combo: number;
-  purgedThisTurn: boolean;
+  totalKills: number;
+  totalScore: number;
+  damageByType: Record<UnitType, number>;
   relics: RelicId[];
   consumables: ConsumableId[];
   blockMods: Record<BlockModId, number>;
   unitLevels: Record<UnitType, number>;
-  comboShieldUsedThisStage: boolean;
-  purgeCounter: number;
-  stageArcMult: number;
-  // Growth relics: run-long permanent counters (never reset between stages)
-  crushesThisRun: number;
-  growthBaseBonus: number;
+  bonusMaxEnergy: number;
   reviveUsed: boolean;
   stageStars: 0 | 1 | 2 | 3;
+  coreDamagedThisStage: number;
   shopOfferings: ShopCard[];
   shopRerollUsedPaid: boolean;
   shopRerollUsedAd: boolean;
   shopTakeAllUsed: boolean;
-  gameOverReason: 'blight_overload' | 'core_breached' | null;
+  nextStageBonusEnergy?: number;
+  gameOverReason: 'core_breached' | 'campaign_victory' | null;
+  difficulty: DifficultyId;
+  endlessMode: boolean;
+  victoryPromptPending: boolean;
+  metaShockwaveCdReduction: number;
+  metaShieldBonus?: number;
 }
 
 export interface PersistentStats {
   bestScore: number;
   bestStage: number;
+  bestEndlessStage: number;
   runsPlayed: number;
+  victories: number;
+  techCores: number;
+  metaUpgrades: Record<MetaUpgradeId, number>;
   muted: boolean;
   language: Language;
 }
