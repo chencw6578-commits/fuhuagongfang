@@ -21,6 +21,10 @@ export interface StageTheme {
 }
 
 export const CENTER_CORE: StageCorePos = { r: 4, c: 4, maxHp: 20 };
+export const WEST_CORE: StageCorePos = { r: 4, c: 1, maxHp: 20 };
+export const NORTH_CORE: StageCorePos = { r: 1, c: 4, maxHp: 20 };
+export const SOUTH_CORE: StageCorePos = { r: 7, c: 4, maxHp: 20 };
+export const NORTHEAST_CORE: StageCorePos = { r: 1, c: 7, maxHp: 20 };
 
 const STAGE_THEMES: StageTheme[] = [
   {
@@ -35,6 +39,8 @@ const STAGE_THEMES: StageTheme[] = [
       { r: 2, c: 6 },
       { r: 6, c: 2 },
       { r: 6, c: 6 },
+      { r: 1, c: 4 },
+      { r: 7, c: 4 },
     ],
     powerPads: 3,
     goldVeins: 2,
@@ -47,10 +53,10 @@ const STAGE_THEMES: StageTheme[] = [
     nameZh: '双壁走廊',
     descEn: 'Twin rock walls funnel incoming swarms into lethal lanes.',
     descZh: '两道天然岩壁将 9×9 战场收束为三条通道，重锤撞墙与电网收益极高。',
-    core: CENTER_CORE,
+    core: WEST_CORE,
     rocks: [
-      { r: 1, c: 2 }, { r: 2, c: 2 }, { r: 3, c: 2 }, { r: 5, c: 2 }, { r: 6, c: 2 }, { r: 7, c: 2 },
-      { r: 1, c: 6 }, { r: 2, c: 6 }, { r: 3, c: 6 }, { r: 5, c: 6 }, { r: 6, c: 6 }, { r: 7, c: 6 },
+      { r: 1, c: 3 }, { r: 2, c: 3 }, { r: 3, c: 3 }, { r: 5, c: 3 }, { r: 6, c: 3 }, { r: 7, c: 3 },
+      { r: 1, c: 5 }, { r: 2, c: 5 }, { r: 3, c: 5 }, { r: 5, c: 5 }, { r: 6, c: 5 }, { r: 7, c: 5 },
     ],
     powerPads: 3,
     goldVeins: 2,
@@ -63,12 +69,12 @@ const STAGE_THEMES: StageTheme[] = [
     nameZh: '环形要塞',
     descEn: 'An inner stone ring shields the Core with narrow breach gates.',
     descZh: '环形石阵拱卫中央核心，敌军必须沿主干道穿过四个缺口。',
-    core: CENTER_CORE,
+    core: SOUTH_CORE,
     rocks: [
-      { r: 2, c: 2 }, { r: 2, c: 3 }, { r: 2, c: 5 }, { r: 2, c: 6 },
-      { r: 3, c: 2 }, { r: 3, c: 6 },
-      { r: 5, c: 2 }, { r: 5, c: 6 },
-      { r: 6, c: 2 }, { r: 6, c: 3 }, { r: 6, c: 5 }, { r: 6, c: 6 },
+      { r: 5, c: 2 }, { r: 5, c: 3 }, { r: 5, c: 5 }, { r: 5, c: 6 },
+      { r: 6, c: 2 }, { r: 6, c: 6 },
+      { r: 7, c: 2 }, { r: 7, c: 6 },
+      { r: 8, c: 2 }, { r: 8, c: 3 }, { r: 8, c: 5 }, { r: 8, c: 6 },
     ],
     powerPads: 3,
     goldVeins: 3,
@@ -81,7 +87,7 @@ const STAGE_THEMES: StageTheme[] = [
     nameZh: '北境前哨',
     descEn: 'The Core anchors near the northern wall — defend the southern approach.',
     descZh: '核心退守北方高地，全力阻击从南侧和两翼长驱直入的敌潮。',
-    core: { r: 1, c: 4, maxHp: 20 },
+    core: NORTH_CORE,
     rocks: [
       { r: 0, c: 0 }, { r: 0, c: 1 }, { r: 0, c: 7 }, { r: 0, c: 8 },
       { r: 3, c: 2 }, { r: 3, c: 6 }, { r: 5, c: 4 },
@@ -97,10 +103,10 @@ const STAGE_THEMES: StageTheme[] = [
     nameZh: '双桥峡谷',
     descEn: 'Canyon walls create central killing grounds.',
     descZh: '峡谷岩壁切割左右阵地，中央形成天然火力绞肉机。',
-    core: CENTER_CORE,
+    core: NORTHEAST_CORE,
     rocks: [
-      { r: 2, c: 0 }, { r: 2, c: 1 }, { r: 2, c: 2 }, { r: 2, c: 6 }, { r: 2, c: 7 }, { r: 2, c: 8 },
-      { r: 6, c: 0 }, { r: 6, c: 1 }, { r: 6, c: 2 }, { r: 6, c: 6 }, { r: 6, c: 7 }, { r: 6, c: 8 },
+      { r: 3, c: 1 }, { r: 3, c: 2 }, { r: 3, c: 3 }, { r: 3, c: 4 },
+      { r: 5, c: 4 }, { r: 5, c: 5 }, { r: 5, c: 6 }, { r: 5, c: 7 },
     ],
     powerPads: 3,
     goldVeins: 3,

@@ -28,7 +28,10 @@ import {
   UnitInstance,
   UnitType,
 } from '../game/types';
+import { getActiveTutorialStep } from '../game/tutorial';
+import { getApproachSide, getWaveIntel } from '../game/waveIntel';
 import { UnitSilhouetteSvg } from './UnitGlyph';
+import { WaveIntelBar } from './WaveIntelBar';
 
 interface HandTrayProps {
   run: RunState;
@@ -128,6 +131,10 @@ export const HandTray: React.FC<HandTrayProps> = ({
   const selectedRefund = selectedBoardUnit
     ? getUnitSellRefund(selectedBoardUnit.unit.unitType, selectedBoardUnit.unit.star)
     : 0;
+
+  const waveIntel = getWaveIntel(run);
+  const approachSide = getApproachSide(run);
+  const tutorial = getActiveTutorialStep(run);
   const selectedSynergyNames = selectedUnitStats
     ? selectedUnitStats.activeSynergies.map((syn) =>
         t(language, SYNERGY_COPY[syn].nameEn, SYNERGY_COPY[syn].nameZh)
@@ -136,6 +143,30 @@ export const HandTray: React.FC<HandTrayProps> = ({
 
   return (
     <div className="w-[min(95vw,560px)] lg:w-[560px] min-w-[272px] flex flex-col gap-2">
+      {/* Tutorial Banner (first wave only) */}
+      {tutorial.step && (
+        <div className="bg-gradient-to-r from-sky-950/90 to-indigo-950/90 border border-sky-500/70 rounded-xl px-3 py-2 shadow-lg">
+          <div className="flex items-start gap-2">
+            <span className="shrink-0 mt-0.5 px-1.5 py-0.5 rounded bg-sky-500 text-[10px] font-black text-slate-950">
+              {tutorial.index + 1}/{tutorial.total}
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-sky-200 truncate">
+                {t(language, tutorial.step.titleEn, tutorial.step.titleZh)}
+              </div>
+              <div className="text-[11px] text-slate-200 leading-snug">
+                {t(language, tutorial.step.bodyEn, tutorial.step.bodyZh)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Wave Intel Bar */}
+      {isPrep && (
+        <WaveIntelBar intel={waveIntel} approachSide={approachSide} language={language} />
+      )}
+
       {/* Selected Board Unit Inspector (Prep Mode) */}
       {isPrep && selectedBoardUnit && selectedUnitStats && (
         <div className="bg-[#151E2E] border border-slate-600 rounded-xl px-3 py-2 flex items-center justify-between gap-2 shadow-lg">

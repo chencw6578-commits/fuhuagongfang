@@ -36,19 +36,77 @@ export function getTotalWaves(stage: number): number {
   return stage === 1 ? 2 : 3;
 }
 
+/**
+ * 裂隙按"波次"轮换位置，且必须与当前主题的核心位匹配：
+ * 裂隙落在核心的对侧，保证敌人有足够长的推进路程（输出窗口），
+ * 同时每波换一组入口，避免玩家把防线建死在一处。
+ */
 function getRiftsForStage(stage: number, waveIndex: number): Coord[] {
   const theme = getStageTheme(stage);
-  if (theme.id === 'border_outpost') {
-    if (waveIndex === 1) return [{ r: 8, c: 1 }, { r: 8, c: 7 }];
-    return [{ r: 8, c: 0 }, { r: 8, c: 4 }, { r: 8, c: 8 }];
-  }
-  if (waveIndex === 1) {
-    return [{ r: 0, c: 0 }, { r: 8, c: 8 }];
-  }
-  if (waveIndex === 2) {
-    return [{ r: 0, c: 8 }, { r: 8, c: 0 }, { r: 0, c: 4 }];
-  }
-  return [{ r: 0, c: 0 }, { r: 0, c: 8 }, { r: 8, c: 4 }];
+  const { r: cr, c: cc } = theme.core;
+
+  // 以核心为中心，取其四个正交方向的对侧边缘作为入口候选
+  const north = { r: 0, c: cc };
+  const south = { r: 8, c: cc };
+  const west = { r: cr, c: 0 };
+  const east = { r: cr, c: 8 };
+  const northWest = { r: 0, c: 0 };
+  const northEast = { r: 0, c: 8 };
+  const southWest = { r: 8, c: 0 };
+  const southEast = { r: 8, c: 8 };
+
+  // 核心位于哪一侧，就从对侧进攻（保证最长的推进距离）
+  // 每波使用不同的边（正交/斜角交替），确保走廊走向逐波变化
+  const opposite: Record<string, Coord[][]> = {
+    north: [
+      [south, southWest, southEast],
+      [southWest, northEast, south],
+      [southEast, southWest, north],
+      [south, northWest, southEast],
+    ],
+    south: [
+      [north, northWest, northEast],
+      [northWest, southEast, north],
+      [northEast, northWest, south],
+      [north, southWest, northEast],
+    ],
+    west: [
+      [east, northEast, southEast],
+      [northEast, southWest, east],
+      [southEast, northWest, east],
+      [east, southWest, northEast],
+    ],
+    east: [
+      [west, northWest, southWest],
+      [northWest, southEast, west],
+      [southWest, northEast, west],
+      [west, southEast, northWest],
+    ],
+    center: [
+      [northWest, southEast, north],
+      [southEast, northWest, south],
+      [northEast, southWest, north],
+      [southWest, northEast, south],
+    ],
+  };
+  const key =
+    cr <= 2 ? 'north'
+    : cr >= 6 ? 'south'
+    : cc <= 2 ? 'west'
+    : cc >= 6 ? 'east'
+    : 'center';
+
+  const sets = opposite[key];
+
+  // 第 1 波 2 个入口（教学波，从容布防），后续波次 3 个入口且组合各不相同
+  const waveSets: Coord[][] = [
+    [sets[0][0], sets[0][2]],
+    [sets[1][0], sets[1][1], sets[1][2]],
+    [sets[2][0], sets[2][1], sets[2][2]],
+    [sets[3][0], sets[3][1], sets[3][2]],
+  ];
+  const set = waveSets[(waveIndex - 1) % waveSets.length];
+  return set.map((p) => ({ ...p }));
 }
 
 export function getWaveEntrySpec(

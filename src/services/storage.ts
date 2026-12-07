@@ -73,6 +73,9 @@ export function loadRunState(): RunState | null {
     if (typeof parsed.metaShockwaveCdReduction !== 'number') parsed.metaShockwaveCdReduction = 0;
     if (typeof parsed.wave.coreSkillCooldown !== 'number') parsed.wave.coreSkillCooldown = 0;
     if (typeof parsed.wave.killsSinceEnergy !== 'number') parsed.wave.killsSinceEnergy = 0;
+    if (typeof parsed.wave.spawnFailBeats !== 'number') parsed.wave.spawnFailBeats = 0;
+    if (typeof parsed.wave.stallBeats !== 'number') parsed.wave.stallBeats = 0;
+    if (typeof parsed.tutorialStep !== 'number') parsed.tutorialStep = 0;
     return parsed;
   } catch {
     return null;

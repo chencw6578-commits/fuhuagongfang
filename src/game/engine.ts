@@ -391,11 +391,33 @@ export function makeEnemyCell(
 // PATHFINDING & PREDICTED ROUTES
 // ============================================================================
 
+/**
+ * 步长代价：普通格 10、险隘地形 14、玩家单位 26。
+ * 单位只是"软障碍"——敌人会优先绕开，但不会被彻底堵死，
+ * 因此保留了啃塔/破墙推进的战术空间，不会制造新的卡死。
+ */
+export const LANE_STEP_COST = 10;
+export const LANE_STEP_COST_BARRIER = 14;
+export const LANE_STEP_COST_UNIT = 26;
+
+/** Consecutive failed spawn placements before the engine force-spawns anywhere. */
+export const SPAWN_FAIL_FORCE_THRESHOLD = 3;
+/** Consecutive beats with zero battlefield progress before the wave resolves. */
+export const STALL_BREAKTHROUGH_BEATS = 36;
+/**
+ * Hard cap on how long a single wave may run. Measured normal waves peak
+ * around 58 beats, so this is a generous backstop that only triggers when a
+ * wave is genuinely stuck (e.g. a spawner locking itself in place).
+ */
+export const MAX_WAVE_BEATS = 150;
+
 export function computeDistanceMap(
   board: Board,
   terrain: TerrainGrid,
   core: { r: number; c: number },
-  _avoidEnemies = false
+  _avoidEnemies = false,
+  /** 是否把玩家单位计入距离场（塔能改变路线时开启） */
+  includeUnits = false
 ): number[][] {
   const dist: number[][] = Array.from({ length: GRID_SIZE }, () =>
     Array.from({ length: GRID_SIZE }, () => 9999)
@@ -417,8 +439,12 @@ export function computeDistanceMap(
       const cell = board[nr][nc];
       if (cell?.faction === 'rock' || cell?.faction === 'rift') continue;
 
-      // Deterministic lane cost: ignore transient units & enemies so lanes stay fixed along the drawn route
-      const stepCost = terrain[nr][nc] === 'barrier' ? 14 : 10;
+      // Deterministic lane cost. With includeUnits the player's towers become soft
+      // obstacles (higher step cost) so enemies prefer detouring around them.
+      let stepCost: number = terrain[nr][nc] === 'barrier' ? LANE_STEP_COST_BARRIER : LANE_STEP_COST;
+      if (includeUnits && cell?.faction === 'unit' && cell.unit && !cell.unit.offline) {
+        stepCost = LANE_STEP_COST_UNIT;
+      }
       const nd = cur.d + stepCost;
       if (nd < dist[nr][nc]) {
         dist[nr][nc] = nd;
@@ -434,8 +460,7 @@ function pickBestRouteStep(
   cur: Coord,
   dist: number[][],
   core: { r: number; c: number },
-  board: Board,
-  seen?: Set<string>
+  board: Board
 ): Coord | null {
   const curDist = dist[cur.r][cur.c];
   const candidates: Array<{ r: number; c: number; d: number; manhattan: number }> = [];
@@ -445,7 +470,6 @@ function pickBestRouteStep(
     if (!inBounds(nr, nc)) continue;
     const cell = board[nr][nc];
     if (cell?.faction === 'rock' || cell?.faction === 'rift') continue;
-    if (seen && seen.has(`${nr},${nc}`)) continue;
     if (dist[nr][nc] < curDist) {
       candidates.push({
         r: nr,
@@ -460,6 +484,108 @@ function pickBestRouteStep(
   return best && best.d < 9000 ? { r: best.r, c: best.c } : null;
 }
 
+/**
+ * Where a ground enemy should go next.
+ * - `move`  : step into an empty cell (or the Core, which the caller resolves)
+ * - `chew`  : the next cell holds a live tower, so the enemy stays and gnaws it
+ * - `none`  : no legal descent, the enemy has to wait
+ */
+export type EnemyRouteAction =
+  | { kind: 'move'; dest: Coord; cost: number }
+  | { kind: 'chew'; target: Coord; cost: number }
+  | { kind: 'none'; cost: number };
+
+/**
+ * Pick the square a downed (offline) tower can be vaulted over.
+ * Only cells that are strictly closer to the Core than the enemy currently is
+ * are considered — that keeps every enemy move a strict descent along the
+ * distance field, which is what makes oscillation between two cells impossible.
+ */
+function pickVaultTarget(
+  pos: Coord,
+  unit: Coord,
+  dist: number[][],
+  board: Board,
+  curDist: number
+): Coord | null {
+  const candidates: Coord[] = [];
+  // Straight over the wreck, then the two cells flanking it.
+  const dr = unit.r - pos.r;
+  const dc = unit.c - pos.c;
+  candidates.push({ r: unit.r + dr, c: unit.c + dc });
+  for (const d of ORTHO_DIRS) {
+    const vr = unit.r + d.dr;
+    const vc = unit.c + d.dc;
+    if (vr === pos.r && vc === pos.c) continue;
+    candidates.push({ r: vr, c: vc });
+  }
+
+  let best: Coord | null = null;
+  let bestDist = Infinity;
+  for (const cand of candidates) {
+    if (!inBounds(cand.r, cand.c)) continue;
+    if (cand.r === pos.r && cand.c === pos.c) continue;
+    if (board[cand.r][cand.c] !== null) continue;
+    const d = dist[cand.r][cand.c];
+    if (d >= curDist || d >= 9000) continue;
+    if (d < bestDist) {
+      bestDist = d;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+/**
+ * Decide how a ground enemy advances this beat.
+ *
+ * Every returned action strictly decreases the Core distance, so an enemy can
+ * never bounce between two squares (which used to hang the wave forever when a
+ * destroyed tower blocked the lane).
+ */
+export function pickGroundRouteAction(
+  pos: Coord,
+  dist: number[][],
+  core: { r: number; c: number },
+  board: Board
+): EnemyRouteAction {
+  const curDist = dist[pos.r][pos.c];
+  let best: EnemyRouteAction = { kind: 'none', cost: Infinity };
+
+  const consider = (action: EnemyRouteAction) => {
+    if (action.cost < best.cost) best = action;
+  };
+
+  for (const dir of ORTHO_DIRS) {
+    const nr = pos.r + dir.dr;
+    const nc = pos.c + dir.dc;
+    if (!inBounds(nr, nc)) continue;
+    const cell = board[nr][nc];
+    if (cell?.faction === 'rock' || cell?.faction === 'rift') continue;
+    const d = dist[nr][nc];
+    if (d >= curDist || d >= 9000) continue;
+
+    if (!cell || isCoreCell(nr, nc, core)) {
+      consider({ kind: 'move', dest: { r: nr, c: nc }, cost: d });
+      continue;
+    }
+    if (cell.faction === 'unit' && cell.unit) {
+      if (!cell.unit.offline) {
+        // Live tower: chewing it is only worth it when no open lane is closer.
+        consider({ kind: 'chew', target: { r: nr, c: nc }, cost: d });
+        continue;
+      }
+      // Downed tower: vault over it, but only towards the Core.
+      const vaulted = pickVaultTarget(pos, { r: nr, c: nc }, dist, board, curDist);
+      if (vaulted) {
+        consider({ kind: 'move', dest: vaulted, cost: dist[vaulted.r][vaulted.c] });
+      }
+    }
+  }
+
+  return best;
+}
+
 export function tracePathToCore(
   board: Board,
   terrain: TerrainGrid,
@@ -470,16 +596,17 @@ export function tracePathToCore(
   const dist = precomputedDist ?? computeDistanceMap(board, terrain, core);
   const path: Coord[] = [start];
   let cur = start;
-  const seen = new Set<string>([`${start.r},${start.c}`]);
 
   for (let step = 0; step < 36; step += 1) {
     if (Math.abs(cur.r - core.r) + Math.abs(cur.c - core.c) <= 1) {
       path.push({ r: core.r, c: core.c });
       break;
     }
-    const next = pickBestRouteStep(cur, dist, core, board, seen);
+    // No `seen` filter here: with towers as soft obstacles the optimal route can
+    // legitimately curve back around, and blocking revisits would truncate the
+    // preview mid-path.
+    const next = pickBestRouteStep(cur, dist, core, board);
     if (!next) break;
-    seen.add(`${next.r},${next.c}`);
     path.push(next);
     cur = next;
   }
@@ -489,7 +616,9 @@ export function tracePathToCore(
 
 export function getPredictedEnemyPaths(state: RunState): Coord[][] {
   const paths: Coord[][] = [];
-  const distMap = computeDistanceMap(state.board, state.terrain, state.core);
+  // Include player units so the preview reflects the route enemies will actually
+  // take once the player's towers are in the way (towers are soft obstacles).
+  const distMap = computeDistanceMap(state.board, state.terrain, state.core, false, true);
   const coveredLaneCells = new Set<string>();
 
   // 1. Always trace canonical Rift -> Core lanes first
@@ -1119,6 +1248,8 @@ export function startWave(state: RunState, waveIndex = 1): RunState {
     coreSkillCooldown: 0,
     killsSinceEnergy: 0,
     priorityTargetId: null,
+    spawnFailBeats: 0,
+    stallBeats: 0,
   };
 
   const bossId = waveIndex === total ? getWaveBoss(state.stage) : null;
@@ -1196,6 +1327,8 @@ export function createNewRun(
       coreSkillCooldown: 0,
       killsSinceEnergy: 0,
       priorityTargetId: null,
+      spawnFailBeats: 0,
+      stallBeats: 0,
     },
     coins: 6 + reserveGoldLv * 3,
     totalKills: 0,
@@ -1223,6 +1356,7 @@ export function createNewRun(
     victoryPromptPending: false,
     metaShockwaveCdReduction: tacticalKitLv >= 2 ? 1 : 0,
     metaShieldBonus: blueprintLv >= 1 ? 1 : 0,
+    tutorialStep: 0,
   };
 
   return startWave(base, 1);
@@ -1312,6 +1446,8 @@ export function buyAndPlaceDraftCard(
       ...state,
       board,
       draft: nextDraft,
+      // Placing the first tower of the run completes the "read the intel" step.
+      tutorialStep: Math.max(state.tutorialStep ?? 0, 1),
       wave: {
         ...state.wave,
         energy: state.wave.energy - card.cost,
@@ -1562,15 +1698,22 @@ function spawnScheduledEnemies(
   spawnQueue: RunState['wave']['spawnQueue'],
   currentBeat: number,
   terrain: TerrainGrid,
-  core: { r: number; c: number }
-): { stillQueued: RunState['wave']['spawnQueue']; spawned: Coord[] } {
+  core: { r: number; c: number },
+  forceFallback = false
+): { stillQueued: RunState['wave']['spawnQueue']; spawned: Coord[]; failed: number } {
   const stillQueued: RunState['wave']['spawnQueue'] = [];
   const spawned: Coord[] = [];
+  let failed = 0;
   const distForSpawn = computeDistanceMap(board, terrain, core);
 
   for (const item of spawnQueue) {
     if (item.delayBeats <= currentBeat) {
-      const spot = findSpawnCellNearRift(board, item.riftCoord, core, distForSpawn);
+      let spot = findSpawnCellNearRift(board, item.riftCoord, core, distForSpawn);
+      // Escalating fallback: after repeated placement failures, drop the "must
+      // not outrun the route entry" rule so the wave can always make progress.
+      if (!spot && forceFallback) {
+        spot = findAnyFreeCell(board, core);
+      }
       if (spot) {
         board[spot.r][spot.c] = makeEnemyCell(
           item.kind,
@@ -1584,13 +1727,14 @@ function spawnScheduledEnemies(
         );
         spawned.push(spot);
       } else {
+        failed += 1;
         stillQueued.push({ ...item, delayBeats: currentBeat + 1 });
       }
     } else {
       stillQueued.push(item);
     }
   }
-  return { stillQueued, spawned };
+  return { stillQueued, spawned, failed };
 }
 
 export function startWaveBattle(state: RunState): RunState {
@@ -1617,12 +1761,16 @@ export function startWaveBattle(state: RunState): RunState {
   return {
     ...state,
     board,
+    // Committing the first wave completes the "towers reshape the lane" step.
+    tutorialStep: Math.max(state.tutorialStep ?? 0, 2),
     wave: {
       ...state.wave,
       phase: 'BATTLE',
       beat: 0,
       spawnQueue: stillQueued,
       priorityTargetId: null,
+      spawnFailBeats: 0,
+      stallBeats: 0,
     },
   };
 }
@@ -2075,33 +2223,78 @@ function findSpawnCellNearRift(
   core: { r: number; c: number },
   distMap: number[][]
 ): Coord | null {
-  const candidates: Array<{ pt: Coord; d: number; manhattan: number }> = [];
+  // The rift's 4 orthogonal neighbours are the natural entry points, but players
+  // can camp all of them with towers. Measure how "deep" those gates are so we
+  // never spawn an enemy closer to the Core than the legitimate route entry.
+  let gateDist = Infinity;
   for (const dir of ORTHO_DIRS) {
     const nr = rift.r + dir.dr;
     const nc = rift.c + dir.dc;
     if (!inBounds(nr, nc) || isCoreCell(nr, nc, core)) continue;
     const cell = board[nr][nc];
     if (cell?.faction === 'rock' || cell?.faction === 'rift') continue;
-    candidates.push({
-      pt: { r: nr, c: nc },
-      d: distMap[nr][nc],
-      manhattan: Math.abs(nr - core.r) + Math.abs(nc - core.c),
-    });
+    gateDist = Math.min(gateDist, distMap[nr][nc]);
+  }
+
+  // Search the whole board for a reachable empty cell that is not deeper than
+  // the route entry, preferring cells close to the rift so enemies still look
+  // like they are pouring out of it.
+  const candidates: Array<{ pt: Coord; d: number; near: number; manhattan: number }> = [];
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (!inBounds(r, c) || isCoreCell(r, c, core)) continue;
+      if (board[r][c] !== null) continue;
+      const d = distMap[r][c];
+      if (d >= 9000) continue; // unreachable from the Core
+      if (d < gateDist) continue; // would be closer to the Core than the route entry
+      candidates.push({
+        pt: { r, c },
+        d,
+        near: Math.abs(r - rift.r) + Math.abs(c - rift.c),
+        manhattan: Math.abs(r - core.r) + Math.abs(c - core.c),
+      });
+    }
   }
   candidates.sort(
-    (a, b) => a.d - b.d || a.manhattan - b.manhattan || a.pt.r - b.pt.r || a.pt.c - b.pt.c
+    (a, b) =>
+      a.near - b.near ||
+      a.d - b.d ||
+      a.manhattan - b.manhattan ||
+      a.pt.r - b.pt.r ||
+      a.pt.c - b.pt.c
   );
-  const primary = candidates[0];
-  if (!primary) return null;
+  return candidates[0]?.pt ?? null;
+}
 
-  // Strictly spawn onto the predicted Rift -> Core route entry unless a friendly tower camps on it
-  const primaryOcc = board[primary.pt.r][primary.pt.c];
-  if (primaryOcc === null) return primary.pt;
-  if (primaryOcc.faction === 'enemy') return null;
+/** Last-resort spawn slot: any empty, non-Core cell on the board. */
+function findAnyFreeCell(board: Board, core: { r: number; c: number }): Coord | null {
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (!inBounds(r, c) || isCoreCell(r, c, core)) continue;
+      if (board[r][c] === null) return { r, c };
+    }
+  }
+  return null;
+}
 
-  // Fallback only when a friendly tower blocks the primary entry so players cannot soft-lock waves
-  const alt = candidates.find((cand) => board[cand.pt.r][cand.pt.c] === null);
-  return alt?.pt ?? null;
+/**
+ * Compact fingerprint of the battlefield used to detect "nothing is happening".
+ * Changes whenever an enemy dies, spawns, moves, or loses HP.
+ */
+function computeProgressSignature(board: Board): string {
+  let count = 0;
+  let hpSum = 0;
+  let posSig = 0;
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      const cell = board[r][c];
+      if (cell?.faction !== 'enemy' || !cell.enemy) continue;
+      count += 1;
+      hpSum += cell.enemy.hp;
+      posSig += (r * 9 + c) * 31;
+    }
+  }
+  return `${count}|${hpSum}|${posSig}`;
 }
 
 export function stepCombatTick(state: RunState): BeatOutcome {
@@ -2129,6 +2322,7 @@ export function stepCombatTick(state: RunState): BeatOutcome {
   const floats: CombatFloatFx[] = [];
   const killedCoords: Coord[] = [];
   const beat = state.wave.beat + 1;
+  const progressSigBefore = computeProgressSignature(state.board);
 
   let coins = state.coins;
   let totalKills = state.totalKills;
@@ -2801,6 +2995,20 @@ export function stepCombatTick(state: RunState): BeatOutcome {
 
       // Hive / Blight Matriarch Spawning
       if (enemy.kind === 'hive' || (enemy.kind === 'boss' && enemy.bossId === 'blight_matriarch')) {
+        // A spawner must never drop its brood into the only cell it needs to
+        // advance through — that would lock the spawner in place forever and
+        // the wave could never resolve.
+        const spawnDist = computeDistanceMap(board, terrain, core, false, true);
+        const spawnAction = pickGroundRouteAction(pos, spawnDist, core, board);
+        const advanceCell =
+          spawnAction.kind === 'move'
+            ? spawnAction.dest
+            : spawnAction.kind === 'chew'
+              ? spawnAction.target
+              : null;
+        const canSpawnInto = (sr: number, sc: number) =>
+          !(advanceCell && advanceCell.r === sr && advanceCell.c === sc);
+
         // Blight Matriarch 50% HP Swarm Eruption
         if (enemy.kind === 'boss' && !enemy.enraged && enemy.hp <= Math.ceil(enemy.maxHp / 2)) {
           enemy.enraged = true;
@@ -2808,20 +3016,20 @@ export function stepCombatTick(state: RunState): BeatOutcome {
           for (const d of ORTHO_DIRS) {
             const sr = pos.r + d.dr;
             const sc = pos.c + d.dc;
-            if (inBounds(sr, sc) && !isCoreCell(sr, sc, core) && board[sr][sc] === null) {
-              const sporeBase = ENEMY_BASE_STATS.spore;
-              board[sr][sc] = makeEnemyCell(
-                'spore',
-                sporeBase.hp + Math.floor((state.stage - 1) / 2),
-                sporeBase.coreDmg,
-                sporeBase.shieldDmg,
-                sporeBase.moveInterval,
-                undefined,
-                { r: pos.r, c: pos.c }
-              );
-              spawnedBurst += 1;
-              if (spawnedBurst >= 2) break;
-            }
+            if (!inBounds(sr, sc) || isCoreCell(sr, sc, core) || board[sr][sc] !== null) continue;
+            if (!canSpawnInto(sr, sc)) continue;
+            const sporeBase = ENEMY_BASE_STATS.spore;
+            board[sr][sc] = makeEnemyCell(
+              'spore',
+              sporeBase.hp + Math.floor((state.stage - 1) / 2),
+              sporeBase.coreDmg,
+              sporeBase.shieldDmg,
+              sporeBase.moveInterval,
+              undefined,
+              { r: pos.r, c: pos.c }
+            );
+            spawnedBurst += 1;
+            if (spawnedBurst >= 2) break;
           }
           if (spawnedBurst > 0) {
             floats.push({ coord: { r: pos.r, c: pos.c }, text: 'ERUPTION!', color: '#F472B6' });
@@ -2834,20 +3042,20 @@ export function stepCombatTick(state: RunState): BeatOutcome {
           for (const d of ORTHO_DIRS) {
             const sr = pos.r + d.dr;
             const sc = pos.c + d.dc;
-            if (inBounds(sr, sc) && !isCoreCell(sr, sc, core) && board[sr][sc] === null) {
-              const sporeBase = ENEMY_BASE_STATS.spore;
-              board[sr][sc] = makeEnemyCell(
-                'spore',
-                sporeBase.hp + Math.floor((state.stage - 1) / 2),
-                sporeBase.coreDmg,
-                sporeBase.shieldDmg,
-                sporeBase.moveInterval,
-                undefined,
-                { r: pos.r, c: pos.c }
-              );
-              floats.push({ coord: { r: sr, c: sc }, text: 'SPAWN', color: '#E879F9' });
-              break;
-            }
+            if (!inBounds(sr, sc) || isCoreCell(sr, sc, core) || board[sr][sc] !== null) continue;
+            if (!canSpawnInto(sr, sc)) continue;
+            const sporeBase = ENEMY_BASE_STATS.spore;
+            board[sr][sc] = makeEnemyCell(
+              'spore',
+              sporeBase.hp + Math.floor((state.stage - 1) / 2),
+              sporeBase.coreDmg,
+              sporeBase.shieldDmg,
+              sporeBase.moveInterval,
+              undefined,
+              { r: pos.r, c: pos.c }
+            );
+            floats.push({ coord: { r: sr, c: sc }, text: 'SPAWN', color: '#E879F9' });
+            break;
           }
         } else {
           enemy.spawnTimer = timer;
@@ -2955,14 +3163,57 @@ export function stepCombatTick(state: RunState): BeatOutcome {
         continue;
       }
 
-      const nextStep =
+      // Towers act as soft obstacles: the enemy prefers a detour around them, but
+      // still chews through when blocking is the only way forward.
+      const laneDist = computeDistanceMap(board, terrain, core, false, true);
+      const action: EnemyRouteAction =
         enemy.kind === 'wisp'
-          ? pickBestAirRouteStep(pos, computeAirDistanceMap(board, core), core, board)
-          : pickBestRouteStep(pos, computeDistanceMap(board, terrain, core), core, board);
-      if (!nextStep) {
+          ? (() => {
+              const airStep = pickBestAirRouteStep(pos, computeAirDistanceMap(board, core), core, board);
+              return airStep
+                ? { kind: 'move' as const, dest: airStep, cost: 0 }
+                : { kind: 'none' as const, cost: Infinity };
+            })()
+          : pickGroundRouteAction(pos, laneDist, core, board);
+      if (action.kind === 'none') {
         enemy.moveCounter = requiredInterval;
         continue;
       }
+      if (action.kind === 'chew') {
+        // Chew through the live tower standing in the way.
+        const occ = board[action.target.r][action.target.c];
+        if (occ?.faction === 'unit' && occ.unit) {
+          enemy.moveCounter = 0;
+          const nextShield = occ.unit.shieldHp - enemy.shieldDmg;
+          occ.unit.shieldHp = Math.max(0, nextShield);
+          if (occ.unit.shieldHp <= 0) {
+            occ.unit.offline = true;
+            occ.unit.cooldown = 2;
+            floats.push({ coord: action.target, text: 'OFFLINE', color: '#F59E0B' });
+          } else {
+            floats.push({
+              coord: action.target,
+              text: `-${enemy.shieldDmg}🛡`,
+              color: '#38BDF8',
+            });
+          }
+          const hasBastionSynergy =
+            occ.unit.unitType === 'ram' &&
+            getUnitActiveSynergies(board, action.target.r, action.target.c).includes('ram_bastion');
+          const reflectDmg =
+            (state.relics.includes('bastion_plate') ? 1 : 0) + (hasBastionSynergy ? 1 : 0);
+          if (reflectDmg > 0) {
+            enemy.hp -= reflectDmg;
+            occ.unit.damageDealt = (occ.unit.damageDealt || 0) + reflectDmg;
+            damageByType.ram += reflectDmg;
+            if (enemy.hp <= 0) {
+              applyKillRewards(enemy, pos.r, pos.c, action.target, reflectDmg);
+            }
+          }
+        }
+        continue;
+      }
+      const nextStep = action.dest;
       if (isCoreCell(nextStep.r, nextStep.c, core)) {
         enemy.moveCounter = 0;
         core.hp = Math.max(0, core.hp - enemy.coreDmg);
@@ -3014,6 +3265,8 @@ export function stepCombatTick(state: RunState): BeatOutcome {
           }
         }
       } else if (occ.faction === 'unit' && occ.unit) {
+        // Only reachable by flying units (wisps): their lane ignores ground
+        // obstacles, so they may still bump into a tower standing in the way.
         if (!occ.unit.offline) {
           enemy.moveCounter = 0;
           const nextShield = occ.unit.shieldHp - enemy.shieldDmg;
@@ -3025,7 +3278,7 @@ export function stepCombatTick(state: RunState): BeatOutcome {
           } else {
             floats.push({
               coord: { r: next.nr, c: next.nc },
-              text: `-${enemy.shieldDmg}🛡`,
+              text: `-${enemy.shieldDmg}\u{1F6E1}`,
               color: '#38BDF8',
             });
           }
@@ -3051,53 +3304,7 @@ export function stepCombatTick(state: RunState): BeatOutcome {
             }
           }
         } else {
-          // Vault over offline unit toward Core
-          const dr = next.nr - pos.r;
-          const dc = next.nc - pos.c;
-          const vaultTargets: Coord[] = [{ r: next.nr + dr, c: next.nc + dc }];
-          for (const d of ORTHO_DIRS) {
-            const vr = next.nr + d.dr;
-            const vc = next.nc + d.dc;
-            if ((vr !== pos.r || vc !== pos.c) && (vr !== next.nr + dr || vc !== next.nc + dc)) {
-              vaultTargets.push({ r: vr, c: vc });
-            }
-          }
-
-          let vaulted = false;
-          for (const vt of vaultTargets) {
-            if (!inBounds(vt.r, vt.c)) continue;
-            if (isCoreCell(vt.r, vt.c, core)) {
-              enemy.moveCounter = 0;
-              core.hp = Math.max(0, core.hp - enemy.coreDmg);
-              coreDamagedThisBeat += enemy.coreDmg;
-              coreDamagedThisStage += enemy.coreDmg;
-              beams.push({
-                from: { r: pos.r, c: pos.c },
-                to: { r: core.r, c: core.c },
-                color: '#F43F5E',
-                kind: 'core_hit',
-              });
-              floats.push({
-                coord: { r: core.r, c: core.c },
-                text: `-${enemy.coreDmg} HP`,
-                color: '#FB7185',
-              });
-              if (enemy.kind !== 'boss') board[pos.r][pos.c] = null;
-              vaulted = true;
-              break;
-            }
-            if (board[vt.r][vt.c] === null) {
-              enemy.moveCounter = 0;
-              board[vt.r][vt.c] = cell;
-              board[pos.r][pos.c] = null;
-              vaulted = true;
-              break;
-            }
-          }
-
-          if (!vaulted) {
-            enemy.moveCounter = requiredInterval;
-          }
+          enemy.moveCounter = requiredInterval;
         }
       } else {
         enemy.moveCounter = requiredInterval;
@@ -3106,13 +3313,20 @@ export function stepCombatTick(state: RunState): BeatOutcome {
   }
 
   // 5. Spawn next scheduled wave reinforcements
-  const { stillQueued, spawned } = spawnScheduledEnemies(
+  const prevSpawnFailBeats = state.wave.spawnFailBeats || 0;
+  const forceFallback = prevSpawnFailBeats >= SPAWN_FAIL_FORCE_THRESHOLD;
+  const { stillQueued, spawned, failed } = spawnScheduledEnemies(
     board,
     state.wave.spawnQueue,
     beat,
     terrain,
-    core
+    core,
+    forceFallback
   );
+  const spawnFailBeats = failed > 0 ? prevSpawnFailBeats + 1 : 0;
+  if (failed > 0 && forceFallback) {
+    floats.push({ coord: core, text: 'BREACH!', color: '#F43F5E' });
+  }
   for (const sp of spawned) {
     floats.push({ coord: sp, text: '!', color: '#E879F9' });
   }
@@ -3152,7 +3366,43 @@ export function stepCombatTick(state: RunState): BeatOutcome {
   }
 
   const gameOver = core.hp <= 0;
-  const waveCleared = !gameOver && stillQueued.length === 0 && remainingEnemies === 0;
+
+  // Anti-softlock watchdog: if the battlefield has not changed for a long
+  // stretch while enemies are still alive (e.g. towers fully block the lane
+  // and the survivors can never reach the Core), resolve the wave by letting
+  // the remaining enemies strike the Core instead of hanging forever.
+  // A hard beat cap backs this up for cases where the battlefield keeps
+  // changing (a spawner replacing itself) but the wave still never ends.
+  const progressSigAfter = computeProgressSignature(board);
+  let stallBeats = progressSigAfter === progressSigBefore ? (state.wave.stallBeats || 0) + 1 : 0;
+  let queuedSpawns = stillQueued;
+  let liveEnemies = remainingEnemies;
+  const waveTimedOut = beat >= MAX_WAVE_BEATS;
+  if (
+    (stallBeats >= STALL_BREAKTHROUGH_BEATS || waveTimedOut) &&
+    (remainingEnemies > 0 || stillQueued.length > 0)
+  ) {
+    for (let r = 0; r < GRID_SIZE; r += 1) {
+      for (let c = 0; c < GRID_SIZE; c += 1) {
+        const cell = board[r][c];
+        if (cell?.faction !== 'enemy' || !cell.enemy) continue;
+        core.hp = Math.max(0, core.hp - cell.enemy.coreDmg);
+        coreDamagedThisBeat += cell.enemy.coreDmg;
+        coreDamagedThisStage += cell.enemy.coreDmg;
+        beams.push({ from: { r, c }, to: { r: core.r, c: core.c }, color: '#F43F5E', kind: 'core_hit' });
+        floats.push({ coord: { r, c }, text: `-${cell.enemy.coreDmg} HP`, color: '#FB7185' });
+        board[r][c] = null;
+      }
+    }
+    queuedSpawns = [];
+    liveEnemies = 0;
+    stallBeats = 0;
+    floats.push({ coord: core, text: waveTimedOut ? 'OVERRUN!' : 'BREACH!', color: '#F43F5E' });
+  }
+
+  // Recompute after the watchdog: a forced breach can drop the Core to 0.
+  const gameOverFinal = core.hp <= 0;
+  const waveCleared = !gameOverFinal && queuedSpawns.length === 0 && liveEnemies === 0;
   const stageCleared = waveCleared && state.wave.index >= state.wave.total;
 
   if (waveCleared) {
@@ -3195,17 +3445,21 @@ export function stepCombatTick(state: RunState): BeatOutcome {
     victoryPromptPending,
     phase: gameOver ? 'GAME_OVER' : state.phase,
     gameOverReason: gameOver ? 'core_breached' : null,
+    // Surviving the first wave completes the onboarding.
+    tutorialStep: waveCleared ? Math.max(state.tutorialStep ?? 0, 3) : state.tutorialStep ?? 0,
     wave: {
       ...state.wave,
       beat,
       energy: waveEnergy,
-      spawnQueue: stillQueued,
+      spawnQueue: queuedSpawns,
       enemiesKilled: enemiesKilledThisWave,
       freezeBeats,
       orbitalCounter,
       coreSkillCooldown: nextCoreSkillCd,
       killsSinceEnergy,
       priorityTargetId: focusTargetAlive ? priorityTargetId : null,
+      spawnFailBeats,
+      stallBeats,
       phase: stageCleared ? 'STAGE_CLEAR' : waveCleared ? 'WAVE_CLEAR' : 'BATTLE',
     },
   };
