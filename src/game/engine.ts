@@ -24,6 +24,7 @@ import {
 import {
   BeatOutcome,
   Board,
+  BossId,
   BossState,
   Cell,
   CombatBeamFx,
@@ -57,7 +58,11 @@ export const GRID_SIZE = 9;
 export const CORE_MAX_HP = 20;
 export const MAX_RELICS = 5;
 export const MAX_CONSUMABLES = 2;
-export const ENERGY_CARRYOVER_CAP = 3;
+export const ENERGY_CARRYOVER_CAP = 5;
+// Consecutive beats a queued enemy fails to spawn before it is force-placed on any free tile
+const SPAWN_FAIL_FORCE_THRESHOLD = 3;
+// Consecutive beats with zero wave progress before the remaining horde breaks through the core
+const STALL_BREAKTHROUGH_BEATS = 36;
 
 export type SynergyId = 'pulse_blast' | 'flank_pulse' | 'ram_flank' | 'ram_bastion';
 
@@ -485,6 +490,37 @@ export function tracePathToCore(
   }
 
   return path;
+}
+
+export interface WaveIntel {
+  totalEnemies: number;
+  totalHp: number;
+  bossId?: BossId;
+  counts: Partial<Record<EnemyKind, number>>;
+  threat: 1 | 2 | 3 | 4;
+}
+
+// 下一波敌情预览：把 spawnQueue 汇总成"敌人构成 + 总血量 + 威胁档位"，
+// 让玩家在部署阶段就能判断该堆什么塔、防哪个方向。
+export function getWaveIntel(state: RunState): WaveIntel {
+  const counts: Partial<Record<EnemyKind, number>> = {};
+  let totalHp = 0;
+  let totalEnemies = 0;
+  let bossId: BossId | undefined;
+
+  for (const item of state.wave.spawnQueue) {
+    counts[item.kind] = (counts[item.kind] || 0) + 1;
+    totalHp += item.hp + (item.shield || 0);
+    totalEnemies += 1;
+    if (item.kind === 'boss' && item.bossId) bossId = item.bossId;
+  }
+
+  // 威胁档位：以本关首波的总血量为基准做相对比较，避免不同关卡阈值打架
+  const reference = 90 + Math.max(0, (state.stage - 1) * 60);
+  const ratio = totalHp / Math.max(1, reference);
+  const threat: 1 | 2 | 3 | 4 = ratio < 0.9 ? 1 : ratio < 1.5 ? 2 : ratio < 2.4 ? 3 : 4;
+
+  return { totalEnemies, totalHp, counts, threat, ...(bossId ? { bossId } : {}) };
 }
 
 export function getPredictedEnemyPaths(state: RunState): Coord[][] {
@@ -971,21 +1007,32 @@ export function populateStageBoard(
   return { board, terrain };
 }
 
+export const DRAFT_TRAY_SIZE = 5;
+
 export function rollDraftTray(
   stage: number,
   veteranModStacks = 0,
-  guaranteePair = false
+  guaranteePair = false,
+  waveIndex = 1
 ): DraftCard[] {
   const cards: DraftCard[] = [];
+  // ★2 出现在两个槽位上（第 1 关保留少量随机性，不再恒为 0）
   const star2Chance =
-    stage >= 2 ? Math.min(0.55, 0.08 + (stage - 2) * 0.06 + veteranModStacks * 0.16) : 0;
+    stage >= 2
+      ? Math.min(0.5, 0.08 + (stage - 2) * 0.06 + veteranModStacks * 0.16)
+      : 0.1;
 
   let picks: UnitType[];
   if (guaranteePair) {
+    // 新手第 1 波：只出 flank / pulse，引导玩家理解"放置 + 合星"
     const pairType: UnitType = Math.random() < 0.5 ? 'flank' : 'pulse';
-    const otherTypes = ALL_UNIT_TYPES.filter((t) => t !== pairType);
-    const secondType = randomFrom(otherTypes);
-    picks = [pairType, pairType, secondType, randomFrom(ALL_UNIT_TYPES)];
+    const other: UnitType = pairType === 'flank' ? 'pulse' : 'flank';
+    picks = [pairType, pairType, other, pairType, other];
+  } else if (stage === 1 && waveIndex === 2) {
+    // 新手第 2 波：必出 blast + pulse，引导玩家发现 pulse_blast 羁绊
+    const a: UnitType = Math.random() < 0.5 ? 'flank' : 'pulse';
+    const b: UnitType = a === 'flank' ? 'pulse' : 'flank';
+    picks = [a, b, 'blast', randomFrom(ALL_UNIT_TYPES), randomFrom(ALL_UNIT_TYPES)];
   } else {
     // Ensure at least 2 distinct unit types for smooth build flexibility
     const guaranteed = shuffle([...ALL_UNIT_TYPES]).slice(0, 2);
@@ -994,13 +1041,22 @@ export function rollDraftTray(
       guaranteed[1],
       randomFrom(ALL_UNIT_TYPES),
       randomFrom(ALL_UNIT_TYPES),
+      randomFrom(ALL_UNIT_TYPES),
     ];
   }
   const ordered = shuffle(picks);
 
-  for (let i = 0; i < 4; i += 1) {
+  // ★2 槽位随机落在两张卡上，玩家有更多"抽到高星"的机会与取舍
+  const star2Slots = new Set<number>();
+  if (!guaranteePair) {
+    const slotPool = shuffle([0, 1, 2, 3, 4]);
+    star2Slots.add(slotPool[0]);
+    star2Slots.add(slotPool[1]);
+  }
+
+  for (let i = 0; i < DRAFT_TRAY_SIZE; i += 1) {
     const unitType = ordered[i];
-    const isStar2 = !guaranteePair && i === 0 && Math.random() < star2Chance;
+    const isStar2 = star2Slots.has(i) && Math.random() < star2Chance;
     const star: 1 | 2 = isStar2 ? 2 : 1;
     const baseCost = UNIT_SPECS[unitType].cost;
     const cost = star === 2 ? baseCost * 2 - 1 : baseCost;
@@ -1119,6 +1175,8 @@ export function startWave(state: RunState, waveIndex = 1): RunState {
     coreSkillCooldown: 0,
     killsSinceEnergy: 0,
     priorityTargetId: null,
+    spawnFailBeats: 0,
+    stallBeats: 0,
   };
 
   const bossId = waveIndex === total ? getWaveBoss(state.stage) : null;
@@ -1131,7 +1189,8 @@ export function startWave(state: RunState, waveIndex = 1): RunState {
     draft: rollDraftTray(
       state.stage,
       state.blockMods.mod_enchant_craft || 0,
-      state.stage === 1 && waveIndex === 1
+      state.stage === 1 && waveIndex === 1,
+      waveIndex
     ),
     wave,
   };
@@ -1196,6 +1255,8 @@ export function createNewRun(
       coreSkillCooldown: 0,
       killsSinceEnergy: 0,
       priorityTargetId: null,
+      spawnFailBeats: 0,
+      stallBeats: 0,
     },
     coins: 6 + reserveGoldLv * 3,
     totalKills: 0,
@@ -1223,6 +1284,7 @@ export function createNewRun(
     victoryPromptPending: false,
     metaShockwaveCdReduction: tacticalKitLv >= 2 ? 1 : 0,
     metaShieldBonus: blueprintLv >= 1 ? 1 : 0,
+    tutorialStep: 0,
   };
 
   return startWave(base, 1);
@@ -1548,7 +1610,12 @@ export function rerollDraftTray(state: RunState): RunState | null {
 
   return {
     ...state,
-    draft: rollDraftTray(state.stage, state.blockMods.mod_enchant_craft || 0),
+    draft: rollDraftTray(
+      state.stage,
+      state.blockMods.mod_enchant_craft || 0,
+      false,
+      state.wave.index
+    ),
     wave: {
       ...state.wave,
       freeRerolls: usingFree ? state.wave.freeRerolls - 1 : 0,
@@ -1562,15 +1629,22 @@ function spawnScheduledEnemies(
   spawnQueue: RunState['wave']['spawnQueue'],
   currentBeat: number,
   terrain: TerrainGrid,
-  core: { r: number; c: number }
-): { stillQueued: RunState['wave']['spawnQueue']; spawned: Coord[] } {
+  core: { r: number; c: number },
+  forceFallback = false
+): { stillQueued: RunState['wave']['spawnQueue']; spawned: Coord[]; failed: number } {
   const stillQueued: RunState['wave']['spawnQueue'] = [];
   const spawned: Coord[] = [];
   const distForSpawn = computeDistanceMap(board, terrain, core);
+  let failed = 0;
 
   for (const item of spawnQueue) {
     if (item.delayBeats <= currentBeat) {
-      const spot = findSpawnCellNearRift(board, item.riftCoord, core, distForSpawn);
+      let spot = findSpawnCellNearRift(board, item.riftCoord, core, distForSpawn);
+      // Fallback: if the rift surroundings are fully blocked, drop the enemy anywhere free
+      // so a wave can never be permanently stuck waiting for a spawn cell.
+      if (!spot && forceFallback) {
+        spot = findAnyFreeCell(board, core);
+      }
       if (spot) {
         board[spot.r][spot.c] = makeEnemyCell(
           item.kind,
@@ -1584,13 +1658,25 @@ function spawnScheduledEnemies(
         );
         spawned.push(spot);
       } else {
+        failed += 1;
         stillQueued.push({ ...item, delayBeats: currentBeat + 1 });
       }
     } else {
       stillQueued.push(item);
     }
   }
-  return { stillQueued, spawned };
+  return { stillQueued, spawned, failed };
+}
+
+function findAnyFreeCell(board: Board, core: { r: number; c: number }): Coord | null {
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (board[r][c] !== null) continue;
+      if (isCoreCell(r, c, core)) continue;
+      return { r, c };
+    }
+  }
+  return null;
 }
 
 export function startWaveBattle(state: RunState): RunState {
@@ -2069,39 +2155,71 @@ export function rotateBattleRam(state: RunState, coord: Coord): RunState | null 
 // REAL-TIME AUTO-COMBAT BEAT STEPPER
 // ============================================================================
 
+// 刷怪点搜索：以裂隙为中心做曼哈顿半径递增的环形搜索，命中"空位"即落点
+// 关键约束：落点的路线距离不得小于"裂隙正交入口"的距离，防止敌人绕过玩家防线直接出现在内侧
 function findSpawnCellNearRift(
   board: Board,
   rift: Coord,
   core: { r: number; c: number },
   distMap: number[][]
 ): Coord | null {
-  const candidates: Array<{ pt: Coord; d: number; manhattan: number }> = [];
+  // 路线入口基准：裂隙正交邻格中距离核心最近的那个
+  let gateDist = Infinity;
   for (const dir of ORTHO_DIRS) {
     const nr = rift.r + dir.dr;
     const nc = rift.c + dir.dc;
     if (!inBounds(nr, nc) || isCoreCell(nr, nc, core)) continue;
     const cell = board[nr][nc];
     if (cell?.faction === 'rock' || cell?.faction === 'rift') continue;
-    candidates.push({
-      pt: { r: nr, c: nc },
-      d: distMap[nr][nc],
-      manhattan: Math.abs(nr - core.r) + Math.abs(nc - core.c),
-    });
+    gateDist = Math.min(gateDist, distMap[nr][nc]);
   }
+
+  const candidates: Array<{ pt: Coord; d: number; near: number; manhattan: number }> = [];
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      if (!inBounds(r, c) || isCoreCell(r, c, core)) continue;
+      if (board[r][c] !== null) continue; // 只在空格落点
+      const d = distMap[r][c];
+      if (d >= 9000) continue; // 与核心不连通：落点即永久卡死
+      if (d < gateDist) continue; // 不得比路线入口更靠近核心（防止绕过防线）
+      candidates.push({
+        pt: { r, c },
+        d,
+        near: Math.abs(r - rift.r) + Math.abs(c - rift.c),
+        manhattan: Math.abs(r - core.r) + Math.abs(c - core.c),
+      });
+    }
+  }
+
+  // 先取离裂隙最近的（保持"敌人从裂隙涌出"的观感），同级再按路线距离排序
   candidates.sort(
-    (a, b) => a.d - b.d || a.manhattan - b.manhattan || a.pt.r - b.pt.r || a.pt.c - b.pt.c
+    (a, b) =>
+      a.near - b.near ||
+      a.d - b.d ||
+      a.manhattan - b.manhattan ||
+      a.pt.r - b.pt.r ||
+      a.pt.c - b.pt.c
   );
-  const primary = candidates[0];
-  if (!primary) return null;
+  return candidates[0]?.pt ?? null;
+}
 
-  // Strictly spawn onto the predicted Rift -> Core route entry unless a friendly tower camps on it
-  const primaryOcc = board[primary.pt.r][primary.pt.c];
-  if (primaryOcc === null) return primary.pt;
-  if (primaryOcc.faction === 'enemy') return null;
-
-  // Fallback only when a friendly tower blocks the primary entry so players cannot soft-lock waves
-  const alt = candidates.find((cand) => board[cand.pt.r][cand.pt.c] === null);
-  return alt?.pt ?? null;
+// 波次推进指纹：敌人数量 / 总血量 / 位置分布 / 核心血量。
+// 连续多拍指纹不变 => 本波没有任何推进（敌人卡死、刷不出、无法击杀），用于触发兜底突破。
+function computeProgressSignature(board: Board): string {
+  let count = 0;
+  let hpSum = 0;
+  let posSig = 0;
+  for (let r = 0; r < GRID_SIZE; r += 1) {
+    for (let c = 0; c < GRID_SIZE; c += 1) {
+      const cell = board[r][c];
+      if (cell?.faction === 'enemy' && cell.enemy) {
+        count += 1;
+        hpSum += cell.enemy.hp;
+        posSig += (r * GRID_SIZE + c) * 31;
+      }
+    }
+  }
+  return `${count}|${hpSum}|${posSig}`;
 }
 
 export function stepCombatTick(state: RunState): BeatOutcome {
@@ -2123,6 +2241,7 @@ export function stepCombatTick(state: RunState): BeatOutcome {
   const board = cloneBoard(state.board);
   const terrain = cloneTerrain(state.terrain);
   const core = { ...state.core };
+  const progressSigBefore = computeProgressSignature(state.board);
   const beams: CombatBeamFx[] = [];
   const explosions: CombatExplosionFx[] = [];
   const pushes: CombatPushFx[] = [];
@@ -3106,13 +3225,21 @@ export function stepCombatTick(state: RunState): BeatOutcome {
   }
 
   // 5. Spawn next scheduled wave reinforcements
-  const { stillQueued, spawned } = spawnScheduledEnemies(
+  // Anti-softlock: after a few consecutive beats where a queued enemy cannot be placed,
+  // force the spawn onto any free tile so the wave always terminates.
+  const prevSpawnFailBeats = state.wave.spawnFailBeats || 0;
+  const { stillQueued, spawned, failed } = spawnScheduledEnemies(
     board,
     state.wave.spawnQueue,
     beat,
     terrain,
-    core
+    core,
+    prevSpawnFailBeats >= SPAWN_FAIL_FORCE_THRESHOLD
   );
+  const spawnFailBeats = failed > 0 ? prevSpawnFailBeats + 1 : 0;
+  if (failed > 0 && prevSpawnFailBeats >= SPAWN_FAIL_FORCE_THRESHOLD) {
+    floats.push({ coord: core, text: 'BREACH!', color: '#FB7185' });
+  }
   for (const sp of spawned) {
     floats.push({ coord: sp, text: '!', color: '#E879F9' });
   }
@@ -3151,8 +3278,41 @@ export function stepCombatTick(state: RunState): BeatOutcome {
     }
   }
 
+  // Anti-softlock watchdog: if the board fingerprint has not changed for many beats the wave
+  // is deadlocked (enemy wedged in an unreachable pocket / queue can never be placed).
+  // In that case the remaining horde breaks through the core so the run always progresses.
+  const progressSigAfter = computeProgressSignature(board);
+  let stallBeats =
+    progressSigAfter === progressSigBefore ? (state.wave.stallBeats || 0) + 1 : 0;
+  let queuedSpawns = stillQueued;
+  if (
+    stallBeats >= STALL_BREAKTHROUGH_BEATS &&
+    (remainingEnemies > 0 || stillQueued.length > 0)
+  ) {
+    for (let r = 0; r < GRID_SIZE; r += 1) {
+      for (let c = 0; c < GRID_SIZE; c += 1) {
+        const cell = board[r][c];
+        if (cell?.faction === 'enemy' && cell.enemy) {
+          core.hp = Math.max(0, core.hp - cell.enemy.coreDmg);
+          coreDamagedThisBeat += cell.enemy.coreDmg;
+          coreDamagedThisStage += cell.enemy.coreDmg;
+          floats.push({
+            coord: { r, c },
+            text: `-${cell.enemy.coreDmg} HP`,
+            color: '#FB7185',
+          });
+          board[r][c] = null;
+        }
+      }
+    }
+    queuedSpawns = [];
+    floats.push({ coord: core, text: 'BREACH!', color: '#FB7185' });
+    stallBeats = 0;
+    remainingEnemies = 0;
+  }
+
   const gameOver = core.hp <= 0;
-  const waveCleared = !gameOver && stillQueued.length === 0 && remainingEnemies === 0;
+  const waveCleared = !gameOver && queuedSpawns.length === 0 && remainingEnemies === 0;
   const stageCleared = waveCleared && state.wave.index >= state.wave.total;
 
   if (waveCleared) {
@@ -3199,13 +3359,15 @@ export function stepCombatTick(state: RunState): BeatOutcome {
       ...state.wave,
       beat,
       energy: waveEnergy,
-      spawnQueue: stillQueued,
+      spawnQueue: queuedSpawns,
       enemiesKilled: enemiesKilledThisWave,
       freezeBeats,
       orbitalCounter,
       coreSkillCooldown: nextCoreSkillCd,
       killsSinceEnergy,
       priorityTargetId: focusTargetAlive ? priorityTargetId : null,
+      spawnFailBeats,
+      stallBeats,
       phase: stageCleared ? 'STAGE_CLEAR' : waveCleared ? 'WAVE_CLEAR' : 'BATTLE',
     },
   };
@@ -3329,6 +3491,8 @@ export function generateShopOfferings(state: RunState): ShopCard[] {
   };
 
   cards.push(tryPickCard('relic', state.boss !== null));
+  cards.push(tryPickCard('unit_upgrade'));
+  // 第二个单元升级位：让"升级哪条线"成为真实取舍，而不是单选
   cards.push(tryPickCard('unit_upgrade'));
   cards.push(
     tryPickCard(

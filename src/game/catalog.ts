@@ -218,8 +218,8 @@ export const ALL_DIFFICULTIES: DifficultyId[] = ['standard', 'veteran', 'abyss']
 
 export const DIFFICULTY_SPECS: Record<DifficultyId, DifficultySpec> = {
   standard: { id: 'standard', hpMult: 1, countMult: 1, techCoreMult: 1 },
-  veteran: { id: 'veteran', hpMult: 1.25, countMult: 1.15, techCoreMult: 1.3 },
-  abyss: { id: 'abyss', hpMult: 1.5, countMult: 1.3, techCoreMult: 1.6 },
+  veteran: { id: 'veteran', hpMult: 1.45, countMult: 1.25, techCoreMult: 1.3 },
+  abyss: { id: 'abyss', hpMult: 1.65, countMult: 1.35, techCoreMult: 1.6 },
 };
 
 export interface MetaUpgradeSpec {

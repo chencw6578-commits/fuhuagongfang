@@ -161,6 +161,8 @@ export interface WaveState {
   coreSkillCooldown: number;
   killsSinceEnergy: number;
   priorityTargetId?: string | null;
+  spawnFailBeats: number; // Consecutive beats where a queued enemy could not be placed
+  stallBeats: number; // Consecutive beats with zero wave progress (anti-softlock watchdog)
 }
 
 export interface CoreState {
@@ -244,6 +246,7 @@ export interface RunState {
   victoryPromptPending: boolean;
   metaShockwaveCdReduction: number;
   metaShieldBonus?: number;
+  tutorialStep: number; // Highest contextual tutorial step already acknowledged (0 = none)
 }
 
 export interface PersistentStats {

@@ -199,8 +199,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
             </div>
           </div>
 
-          {/* 3 Gold-Priced Offerings */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mt-5">
+          {/* 4 Gold-Priced Offerings */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5 mt-5">
             {run.shopOfferings.map((card) => {
               const meta = getCardMeta(card, run);
               const style = getCategoryStyle(card.category);

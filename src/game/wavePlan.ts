@@ -112,7 +112,12 @@ export function getWaveEntrySpec(
     wardens = Math.round(wardens * diffSpec.countMult);
   }
 
-  const baseEnergy = stage === 1 && waveIndex === 1 ? 8 : 7 + Math.min(3, waveIndex);
+  // 能量随关卡成长：早期每波只给 8~10 点，但敌方总 HP 到第 6 关已涨到 7.5 倍，
+  // 玩家的"部署吞吐"跟不上血量曲线，导致后期必然崩盘。这里让能量随关卡线性补涨，
+  // 把 HP/能量比从 11→67 压回 ~12→35 区间，同时保留关卡内的爬升节奏。
+  const stageEnergyBonus = (stage - 1 + endlessExtra) * 2;
+  const baseEnergy =
+    stage === 1 && waveIndex === 1 ? 8 : 7 + Math.min(3, waveIndex) + stageEnergyBonus;
   const bonusEnergy =
     waveIndex === 1 && affix?.id === 'overclock_grid' ? 2 : 0;
 

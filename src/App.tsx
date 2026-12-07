@@ -99,6 +99,7 @@ import {
   UNIT_COPY,
 } from './game/i18n';
 import { getStageAffix, getStageTheme } from './game/stageThemes';
+import { getActiveTutorialStep } from './game/tutorial';
 import {
   BlockModId,
   ConsumableId,
@@ -927,6 +928,13 @@ export default function App() {
     }
     AudioManager.playPickup();
     setRun(next);
+  }, []);
+
+  const handleDismissTutorial = useCallback(() => {
+    const cur = runStateRef.current;
+    const step = getActiveTutorialStep(cur);
+    if (!step) return;
+    setRun({ ...cur, tutorialStep: step.id });
   }, []);
 
   // Keyboard 'R' rotates selected/dragged Ram; 'Escape' cancels bomb aiming
@@ -2019,6 +2027,7 @@ export default function App() {
             onOverclockUnit={handleOverclockBattleUnit}
             onRebootUnit={handleRebootBattleUnit}
             onRotateBattleRam={handleRotateBattleRam}
+            onDismissTutorial={handleDismissTutorial}
           />
         </section>
 

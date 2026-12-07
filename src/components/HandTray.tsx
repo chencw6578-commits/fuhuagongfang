@@ -16,13 +16,16 @@ import {
 import {
   getUnitCombatStats,
   getUnitSellRefund,
+  getWaveIntel,
   QuickMergeAction,
   TACTICAL_BOMB_COST,
 } from '../game/engine';
-import { SYNERGY_COPY, t, UNIT_COPY } from '../game/i18n';
+import { ENEMY_COPY, SYNERGY_COPY, t, UNIT_COPY } from '../game/i18n';
+import { getActiveTutorialStep } from '../game/tutorial';
 import {
   Coord,
   DraftCard,
+  EnemyKind,
   Language,
   RunState,
   UnitInstance,
@@ -55,7 +58,18 @@ interface HandTrayProps {
   onOverclockUnit: (coord: Coord) => void;
   onRebootUnit: (coord: Coord) => void;
   onRotateBattleRam: (coord: Coord) => void;
+  onDismissTutorial: () => void;
 }
+
+const ENEMY_INTEL_ORDER: EnemyKind[] = [
+  'spore',
+  'thorn',
+  'husk',
+  'hive',
+  'wisp',
+  'warden',
+  'boss',
+];
 
 function getUnitAccentBorder(
   unitType: UnitType,
@@ -103,6 +117,7 @@ export const HandTray: React.FC<HandTrayProps> = ({
   onOverclockUnit,
   onRebootUnit,
   onRotateBattleRam,
+  onDismissTutorial,
 }) => {
   const { wave, draft } = run;
   const isPrep = wave.phase === 'PREP';
@@ -111,6 +126,8 @@ export const HandTray: React.FC<HandTrayProps> = ({
   const hasBombConsumable = run.consumables.includes('single_bomb');
   const canAffordTacticalBomb = isBattle && wave.energy >= TACTICAL_BOMB_COST;
   const canThrowBomb = hasBombConsumable || canAffordTacticalBomb;
+  const waveIntel = getWaveIntel(run);
+  const tutorialStep = getActiveTutorialStep(run);
 
   const activeDraftSource =
     activeDragDraftCard ||
@@ -297,6 +314,28 @@ export const HandTray: React.FC<HandTrayProps> = ({
 
       {/* Main Command Deck */}
       <div className="bg-[#121824]/95 border border-slate-700/90 rounded-xl p-2.5 shadow-[0_14px_30px_rgba(0,0,0,0.5)]">
+        {/* Contextual Tutorial Hint */}
+        {tutorialStep && (
+          <div className="flex items-start gap-2 mb-2 rounded-lg border border-sky-500/60 bg-sky-950/60 px-2.5 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-extrabold text-sky-200 leading-tight">
+                {t(language, tutorialStep.titleEn, tutorialStep.titleZh)}
+              </div>
+              <div className="text-[10px] text-slate-300 leading-snug mt-0.5">
+                {t(language, tutorialStep.bodyEn, tutorialStep.bodyZh)}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onDismissTutorial}
+              className="shrink-0 p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              aria-label={t(language, 'Dismiss tutorial', '关闭引导')}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Top Row: Energy + Reroll + Quick Merge + Start Wave / Battle Speed */}
         <div className={`flex flex-wrap items-center justify-between gap-1.5 ${isPrep ? 'mb-2' : 'mb-1'}`}>
           <div className="flex items-center gap-1.5">
@@ -461,9 +500,55 @@ export const HandTray: React.FC<HandTrayProps> = ({
           )}
         </div>
 
-        {/* 4 Draft Shop Cards (collapsed during Battle so the larger arena owns the viewport) */}
+        {/* Next Wave Intel: enemy composition + threat tier (Prep phase only) */}
+        {isPrep && waveIntel.totalEnemies > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap mb-2 px-1">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide shrink-0">
+              {t(language, 'Next Wave Intel', '下一波敌情')}
+            </span>
+            {ENEMY_INTEL_ORDER.map((kind) => {
+              const n = waveIntel.counts[kind];
+              if (!n) return null;
+              const copy = ENEMY_COPY[kind];
+              const isBoss = kind === 'boss';
+              return (
+                <span
+                  key={kind}
+                  title={t(language, copy.descEn, copy.descZh)}
+                  className={`inline-flex items-center gap-1 px-1.5 py-[2px] rounded border text-[10px] font-bold font-mono-num leading-none ${
+                    isBoss
+                      ? 'bg-fuchsia-950/80 border-fuchsia-500/70 text-fuchsia-200'
+                      : 'bg-slate-800/80 border-slate-600/80 text-slate-200'
+                  }`}
+                >
+                  {t(language, copy.nameEn, copy.nameZh)}
+                  <span className={isBoss ? 'text-fuchsia-300' : 'text-cyan-300'}>×{n}</span>
+                </span>
+              );
+            })}
+            <span className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded border border-amber-500/60 bg-amber-950/60 text-[10px] font-bold text-amber-200 leading-none">
+              {t(language, 'HP', '血量')} {waveIntel.totalHp}
+            </span>
+            <span
+              title={t(
+                language,
+                'Threat tier of the incoming wave',
+                '来袭波次的威胁档位'
+              )}
+              className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded border border-rose-500/60 bg-rose-950/60 text-[10px] font-bold text-rose-200 leading-none"
+            >
+              {t(language, 'Threat', '威胁')}
+              <span className="text-rose-300 tracking-tighter">
+                {'★'.repeat(waveIntel.threat)}
+                <span className="opacity-30">{'★'.repeat(4 - waveIntel.threat)}</span>
+              </span>
+            </span>
+          </div>
+        )}
+
+        {/* 5 Draft Shop Cards (collapsed during Battle so the larger arena owns the viewport) */}
         {isPrep && (
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-5 gap-1 sm:gap-1.5">
           {draft.map((card) => {
             const affordable = isPrep && !card.purchased && wave.energy >= card.cost;
             const isDragging = draggingDraftUid === card.uid;
